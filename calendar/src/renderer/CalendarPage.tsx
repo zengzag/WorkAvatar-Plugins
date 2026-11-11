@@ -22,7 +22,6 @@ const CalendarPage: React.FC = () => {
   const { t } = useTranslation('calendar')
   const { token } = theme.useToken()
   const cal = useCalendar()
-  const { refreshAll } = cal
   const [eventModalOpen, setEventModalOpen] = useState(false)
   const [eventModalMode, setEventModalMode] = useState<EventFormMode>('create')
   const [editingEvent, setEditingEvent] = useState<CalendarEventInstance | null>(null)
@@ -42,20 +41,6 @@ const CalendarPage: React.FC = () => {
     onMode: (mode: DeleteInstanceMode) => Promise<any> | any
   } | null>(null)
   const calendarWrapRef = useRef<HTMLDivElement | null>(null)
-  const pageRef = useRef<HTMLDivElement | null>(null)
-
-  // KeepAlive 以 visibility/content-visibility 隐藏页面；监听父级 style 变化后刷新数据（当前按 display 判断可见性）
-  useEffect(() => {
-    const el = pageRef.current
-    if (!el) return
-    const parent = el.parentElement
-    if (!parent) return
-    const observer = new MutationObserver(() => {
-      if (parent.style.display !== 'none') refreshAll()
-    })
-    observer.observe(parent, { attributes: true, attributeFilter: ['style'] })
-    return () => observer.disconnect()
-  }, [refreshAll])
 
   // 周/日视图首次进入时滚动到中间位置；周↔日切换时保留滚动位置
   const lastViewRef = useRef<string | null>(null)
@@ -265,7 +250,7 @@ const CalendarPage: React.FC = () => {
   }, [cal, todoModalMode])
 
   return (
-    <div ref={pageRef} style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--wa-content-bg)' }}>
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--wa-content-bg)' }}>
       {/* 顶部工具栏 */}
       <div style={{
         display: 'flex',

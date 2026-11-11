@@ -1,4 +1,5 @@
-import { useCallback, useEffect } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
+import { usePageVisible } from '@workavatar/plugin-sdk/renderer'
 import { useCalendarStore } from './calendar.store'
 import { cal } from './store'
 import type {
@@ -131,6 +132,15 @@ export function useCalendar() {
   useEffect(() => {
     refreshAll()
   }, [refreshAll])
+
+  // 页面被 KeepAlive 隐藏后重新可见（切回导航 tab / 窗口恢复）时刷新全部数据，
+  // 避免停留在离开期间的旧快照
+  const pageVisible = usePageVisible()
+  const prevVisibleRef = useRef(pageVisible)
+  useEffect(() => {
+    if (pageVisible && !prevVisibleRef.current) refreshAll()
+    prevVisibleRef.current = pageVisible
+  }, [pageVisible, refreshAll])
 
   // 视图 / 当前日期变化时刷新事件和 TODO 实例
   useEffect(() => {

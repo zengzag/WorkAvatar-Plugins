@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Calendar, Spin, Tooltip, theme } from 'antd'
 import type { Dayjs } from 'dayjs'
 import dayjs from 'dayjs'
 import { useTranslation } from 'react-i18next'
+import { usePageVisible } from '@workavatar/plugin-sdk/renderer'
 import type { CalendarEventInstance, CalendarTodoInstance, EventColor, MoveEventInput } from '../types'
 import { useAppearance } from '../store'
 import { useDragInteraction, secToY, RESIZE_HANDLE_HEIGHT } from '../useDragInteraction'
@@ -244,6 +245,16 @@ const CalendarPanel: React.FC<CalendarPanelProps> = ({
   const todoBarColorMap = useMemo(() => getTodoBarColorMap(isDark), [isDark])
   const scrollContainerRef = useRef<HTMLDivElement | null>(null)
 
+  // 当前时间指示线/今日高亮：定时重算（页面不可见时暂停），避免切回页面后停在旧位置
+  const pageVisible = usePageVisible()
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (!pageVisible) return
+    setNowMs(Date.now())
+    const timer = setInterval(() => setNowMs(Date.now()), 30 * 1000)
+    return () => clearInterval(timer)
+  }, [pageVisible])
+
   // 周/日视图进入时滚动到一半位置
   const hasScrolledRef = useRef(false)
   useEffect(() => {
@@ -419,7 +430,7 @@ const CalendarPanel: React.FC<CalendarPanelProps> = ({
             <div />
             {dayColumns.map((dms) => {
               const d = new Date(dms)
-              const isToday = startOfDayMs(Date.now()) === dms
+              const isToday = startOfDayMs(nowMs) === dms
               return (
                 <div
                   key={dms}
@@ -632,8 +643,8 @@ const CalendarPanel: React.FC<CalendarPanelProps> = ({
                   onMouseDown={(e) => handleGridMouseDown(e, dms, colIdx)}
                 >
                   {/* 当前时间指示线 */}
-                  {startOfDayMs(Date.now()) === dms && (() => {
-                    const now = new Date()
+                  {startOfDayMs(nowMs) === dms && (() => {
+                    const now = new Date(nowMs)
                     const top = (now.getHours() * 60 + now.getMinutes()) / 60 * HOUR_HEIGHT
                     return (
                       <div style={{
