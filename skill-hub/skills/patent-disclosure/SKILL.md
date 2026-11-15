@@ -1,7 +1,6 @@
 ---
 name: patent-disclosure
 description: "中国专利交底书：发明/实用新型/外观设计的专利点挖掘、轻量查新与成文、保护型1+N专利布局。"
-user-invocable: false
 ---
 
 # 交底书编写
