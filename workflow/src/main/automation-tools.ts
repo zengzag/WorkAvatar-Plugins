@@ -1,9 +1,8 @@
 /**
  * 自动化 agent 工具（8 个独立工具）。
- * 差异点：
- * - 工具类型改用 PluginToolDefinition（无 source 字段）
+ * - 工具类型为 PluginToolDefinition
  * - 服务走插件单例 getAutomationService(ctx)
- * - 员工/供应商列表工具已迁回宿主内置（list_employees / list_providers），不再由本插件提供
+ * - 员工/供应商列表工具由宿主内置（list_employees / list_providers）提供
  */
 import type { PluginContext, PluginToolDefinition } from '@workavatar/plugin-sdk'
 import { getAutomationService } from './automation-service'

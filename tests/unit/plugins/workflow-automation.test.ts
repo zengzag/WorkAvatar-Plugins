@@ -2,47 +2,56 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { createMockContext } from '../../helpers/mock-plugin-context'
 
 /**
- * automation 插件单测：验证 activate 注册行为 + IPC handler 数据操作。
+ * workflow 插件内的自动化模块单测：验证 IPC 注册、agent 工具与调度接入。
  * 插件入口有模块级状态，用 vi.resetModules + 动态 import 隔离。
  */
 
 async function loadPlugin() {
   vi.resetModules()
-  const mod = await import('../../../automation/src/main/index')
-  return mod
+  return import('../../../workflow/src/main/index')
 }
 
-describe('automation 插件 activate', () => {
+/** 宿主不会在单测里自动跑 migrations，须手动执行（与生产顺序一致：先迁移后 activate） */
+function activateWithMigrations(
+  mod: Awaited<ReturnType<typeof loadPlugin>>,
+  mock: ReturnType<typeof createMockContext>,
+): void {
+  for (const m of mod.migrations ?? []) {
+    m.run({ storage: mock.ctx.storage, logger: mock.ctx.services.logger })
+  }
+  mod.activate(mock.ctx)
+}
+
+describe('workflow 插件 / 自动化模块 activate', () => {
   let mock: ReturnType<typeof createMockContext>
 
   beforeEach(() => {
-    mock = createMockContext('automation')
+    mock = createMockContext('workflow')
   })
 
-  it('注册 11 个 IPC handler', async () => {
+  it('注册 11 个自动化 IPC handler', async () => {
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
     const channels = ['list-tasks', 'get-task', 'create-task', 'update-task', 'delete-task', 'toggle-task',
       'run-now', 'preview-runs', 'list-runs', 'delete-run', 'clear-runs']
     for (const c of channels) {
       expect(mock.ipc.handlers.has(c)).toBe(true)
     }
-    expect(mock.ipc.handlers.size).toBe(11)
   })
 
-  it('注册 8 个 agent 工具', async () => {
+  it('注册 8 个自动化 agent 工具', async () => {
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
-    expect(mock.contributions.agentTools.length).toBe(8)
+    activateWithMigrations(mod, mock)
     const ids = mock.contributions.agentTools.map(t => t.id)
     expect(ids).toContain('automation_task_list')
     expect(ids).toContain('automation_task_create')
     expect(ids).toContain('automation_run_list')
+    expect(ids.filter(id => id.startsWith('automation_'))).toHaveLength(8)
   })
 
   it('订阅 conversation:deleted 和 model:renamed 事件', async () => {
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
     const events = mock.events.subscriptions.map(s => s.event)
     expect(events).toContain('conversation:deleted')
     expect(events).toContain('model:renamed')
@@ -50,7 +59,7 @@ describe('automation 插件 activate', () => {
 
   it('调用 scheduler.every 启动调度', async () => {
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
     // scheduler.start() 是异步的，activate 不 await，需等待微任务完成
     await new Promise((r) => setTimeout(r, 0))
     expect(mock.services.scheduler!.every).toHaveBeenCalled()
@@ -58,18 +67,18 @@ describe('automation 插件 activate', () => {
 
   it('deactivate 清理订阅与调度', async () => {
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
     expect(() => mod.deactivate()).not.toThrow()
   })
 })
 
-describe('automation 插件 IPC handler', () => {
+describe('workflow 插件 / 自动化 IPC handler', () => {
   let mock: ReturnType<typeof createMockContext>
 
   beforeEach(async () => {
-    mock = createMockContext('automation')
+    mock = createMockContext('workflow')
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
   })
 
   it('create-task 校验必填字段', async () => {
@@ -154,13 +163,13 @@ describe('automation 插件 IPC handler', () => {
   })
 })
 
-describe('automation 插件 IPC 边界 case', () => {
+describe('workflow 插件 / 自动化 IPC 边界 case', () => {
   let mock: ReturnType<typeof createMockContext>
 
   beforeEach(async () => {
-    mock = createMockContext('automation')
+    mock = createMockContext('workflow')
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
+    activateWithMigrations(mod, mock)
   })
 
   it('create-task 缺 title 拒绝', async () => {
@@ -267,15 +276,15 @@ describe('automation 插件 IPC 边界 case', () => {
   })
 })
 
-describe('automation 竞态保护（旧 executor 终态 CAS）', () => {
+describe('workflow 插件 / 自动化竞态保护（旧 executor 终态 CAS）', () => {
   let mock: ReturnType<typeof createMockContext>
   let service: any
 
   beforeEach(async () => {
-    mock = createMockContext('automation')
+    mock = createMockContext('workflow')
     const mod = await loadPlugin()
-    mod.activate(mock.ctx)
-    const svcMod = await import('../../../automation/src/main/automation-service')
+    activateWithMigrations(mod, mock)
+    const svcMod = await import('../../../workflow/src/main/automation-service')
     service = svcMod.getAutomationService(mock.ctx)
     // conversation 桥 mock：create 返回固定 id（executeOnce 需 conv.id 落库），其余直通
     ;(mock.services.data!.mutate as ReturnType<typeof vi.fn>).mockImplementation(
@@ -330,4 +339,3 @@ describe('automation 竞态保护（旧 executor 终态 CAS）', () => {
     expect(runs[0].error_message).toBe('orphan recovered on startup')
   })
 })
-

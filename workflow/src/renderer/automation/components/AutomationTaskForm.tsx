@@ -55,7 +55,7 @@ function getProviderModels(provider: { models_json?: string }): Array<{ id: stri
 const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
   open, mode, task, employees, providers, onClose, onSubmit,
 }) => {
-  const { t } = useTranslation('automation')
+  const { t } = useTranslation('workflow')
   const { token } = theme.useToken()
   const [form] = Form.useForm()
   const isEdit = mode === 'edit'

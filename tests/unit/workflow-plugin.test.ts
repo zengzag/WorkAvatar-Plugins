@@ -43,7 +43,7 @@ describe('workflow 插件 activate', () => {
     mock = createMockContext('workflow')
   })
 
-  it('注册全部模板/运行 IPC handler', async () => {
+  it('注册全部模板/运行/自动化 IPC handler', async () => {
     const mod = await loadPlugin()
     activateWithMigrations(mod, mock)
     const channels = [
@@ -51,6 +51,8 @@ describe('workflow 插件 activate', () => {
       'run-start', 'run-get', 'run-list', 'run-abort', 'run-delete', 'run-delete-workspace',
       'run-open-artifact', 'run-reveal-artifact',
       'employee-options',
+      'list-tasks', 'get-task', 'create-task', 'update-task', 'delete-task', 'toggle-task',
+      'run-now', 'preview-runs', 'list-runs', 'delete-run', 'clear-runs',
     ]
     for (const c of channels) expect(mock.ipc.handlers.has(c)).toBe(true)
     expect(mock.ipc.handlers.size).toBe(channels.length)
@@ -92,6 +94,14 @@ describe('workflow 插件 activate', () => {
       'workflow_validate_template',
       'workflow_run_template',
       'workflow_delete_template',
+      'automation_task_list',
+      'automation_task_create',
+      'automation_task_update',
+      'automation_task_delete',
+      'automation_task_toggle',
+      'automation_task_run_now',
+      'automation_task_preview',
+      'automation_run_list',
     ])
   })
 

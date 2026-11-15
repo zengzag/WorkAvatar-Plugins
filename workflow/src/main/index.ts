@@ -4,15 +4,20 @@
  * 职责：
  * - 模板持久化（插件分库 workflow_templates）
  * - 运行期把画布模型转换为宿主流程定义，经 ctx.services.workflow 驱动内核编排引擎
+ * - 自动化任务：定时调度数字员工执行提示词（automation-service / automation-scheduler）
  * - 运行事件经 ctx.ipc.broadcast('run-event') 转发渲染端
  */
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { shell } from 'electron'
-import type { PluginContext, PluginDatabase, PluginMigration, PluginMigrationContext } from '@workavatar/plugin-sdk'
+import type { PluginContext, PluginMigration, PluginMigrationContext } from '@workavatar/plugin-sdk'
 import type { PluginWorkflowGraphSpec, PluginWorkflowNodeSpec, PluginWorkflowRun, PluginWorkflowRunEvent } from '@workavatar/plugin-sdk'
 import type { EphemeralRole, WorkflowGraph, WorkflowTemplate } from '../shared/types'
 import { createWorkflowTools, validateGraph } from './tools'
+import { closeDb, getDb, requireContext, setContext } from './db'
+import { getAutomationService, resetAutomationService } from './automation-service'
+import AutomationScheduler from './automation-scheduler'
+import { createAutomationTools } from './automation-tools'
 
 export const migrations: PluginMigration[] = [
   {
@@ -32,24 +37,67 @@ export const migrations: PluginMigration[] = [
       `)
     },
   },
+  {
+    version: '2-automation-schema',
+    description: '初始化自动化任务与执行历史表',
+    run(ctx: PluginMigrationContext): void {
+      ctx.storage.openSqlite('index').exec(`
+        CREATE TABLE IF NOT EXISTS plugin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS automation_tasks (
+          id TEXT PRIMARY KEY,
+          title TEXT NOT NULL,
+          description TEXT DEFAULT '',
+          prompt TEXT NOT NULL,
+          employee_id TEXT NOT NULL,
+          provider_id TEXT NOT NULL,
+          model_id TEXT,
+          high_permission INTEGER NOT NULL DEFAULT 0,
+          start_at INTEGER NOT NULL,
+          recurrence_rule TEXT DEFAULT '',
+          is_enabled INTEGER NOT NULL DEFAULT 1,
+          notify_on_complete INTEGER NOT NULL DEFAULT 0,
+          retry_count INTEGER NOT NULL DEFAULT 0,
+          tags_json TEXT DEFAULT '[]',
+          last_run_at INTEGER,
+          next_run_at INTEGER,
+          last_status TEXT NOT NULL DEFAULT 'idle',
+          last_error TEXT,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+          updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+        );
+        CREATE INDEX IF NOT EXISTS idx_automation_tasks_enabled ON automation_tasks(is_enabled, next_run_at);
+        CREATE INDEX IF NOT EXISTS idx_automation_tasks_employee ON automation_tasks(employee_id);
+        CREATE INDEX IF NOT EXISTS idx_automation_tasks_status ON automation_tasks(last_status);
+
+        CREATE TABLE IF NOT EXISTS automation_runs (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES automation_tasks(id) ON DELETE CASCADE,
+          conversation_id TEXT,
+          employee_id TEXT NOT NULL,
+          provider_id TEXT NOT NULL,
+          model_id TEXT,
+          status TEXT NOT NULL DEFAULT 'running',
+          triggered_by TEXT NOT NULL DEFAULT 'scheduler',
+          started_at INTEGER NOT NULL,
+          finished_at INTEGER,
+          duration_ms INTEGER,
+          error_message TEXT,
+          created_at INTEGER NOT NULL DEFAULT (unixepoch())
+        );
+        CREATE INDEX IF NOT EXISTS idx_automation_runs_task ON automation_runs(task_id);
+        CREATE INDEX IF NOT EXISTS idx_automation_runs_conv ON automation_runs(conversation_id);
+        CREATE INDEX IF NOT EXISTS idx_automation_runs_status ON automation_runs(status);
+        CREATE INDEX IF NOT EXISTS idx_automation_runs_started ON automation_runs(started_at DESC);
+      `)
+    },
+  },
 ]
 
-let ctxRef: PluginContext | null = null
-let db: PluginDatabase | null = null
+let scheduler: AutomationScheduler | null = null
 let unsubRunEvent: (() => void) | null = null
-
-function getDb(): PluginDatabase {
-  if (!db) {
-    const ctx = requireContext()
-    db = ctx.storage.openSqlite('index')
-  }
-  return db
-}
-
-function requireContext(): PluginContext {
-  if (!ctxRef) throw new Error('plugin context not ready')
-  return ctxRef
-}
+let unsubConversationDeleted: (() => void) | null = null
+let unsubModelRenamed: (() => void) | null = null
+let unsubEmployeeEvents: Array<() => void> = []
 
 /** 读取模板；不存在返回 null */
 function loadTemplate(id: string): WorkflowTemplate | null {
@@ -214,7 +262,9 @@ async function listEmployeeIds(): Promise<string[]> {
 }
 
 export function activate(ctx: PluginContext): void {
-  ctxRef = ctx
+  setContext(ctx)
+  const automation = getAutomationService(ctx)
+  scheduler = new AutomationScheduler(ctx)
 
   /** 启动一次运行的公共路径：结构预检 → 补默认入参 → 调内核编排（run-start IPC 与 agent 工具共用） */
   async function startRun(
@@ -379,11 +429,14 @@ export function activate(ctx: PluginContext): void {
     return { list }
   })
 
-  // ====== agent 工具：让数字员工可自动化创建/修改/校验模板 ======
+  // ====== 自动化任务 IPC ======
+  registerAutomationIpc(ctx)
+
+  // ====== agent 工具：模板搭建 + 自动化任务管理 ======
   // 默认按需（onDemand）以免污染其他员工的常驻工具集；「模板设计助手」在 defaultTools 中声明后
   // 经 EmployeeRegistryService.getDefaultToolModes 覆盖为常驻，开箱即用
-  ctx.contributions.registerAgentTools(
-    createWorkflowTools({
+  ctx.contributions.registerAgentTools([
+    ...createWorkflowTools({
       listTemplates: () => listTemplates(),
       getTemplate: (id) => loadTemplate(id),
       saveTemplate: (input) => persistTemplate(input),
@@ -391,7 +444,8 @@ export function activate(ctx: PluginContext): void {
       listEmployeeIds,
       runTemplate: (template, variables) => startRun(template, variables),
     }).map(tool => ({ ...tool, onDemand: true })),
-  )
+    ...createAutomationTools(ctx),
+  ])
 
   // ====== 运行事件转发（宿主内核 → 渲染端） ======
   if (ctx.services.workflow) {
@@ -399,16 +453,171 @@ export function activate(ctx: PluginContext): void {
       ctx.ipc.broadcast('run-event', event)
     })
   }
+
+  // ====== 自动化事件同步 ======
+  // conversation 删除双向同步：内核删除对话 → 清理关联 run 记录
+  unsubConversationDeleted = ctx.services.events!.subscribe('conversation:deleted', (conversationId) => {
+    try { automation.deleteRunByConversation(conversationId as string) } catch { /* ignore */ }
+  })
+  // 模型重命名同步：内核重命名模型 → 更新任务/执行历史中的 model_id
+  unsubModelRenamed = ctx.services.events!.subscribe('model:renamed', (payload) => {
+    try {
+      const { providerId, renames } = payload as { providerId: string; renames: Record<string, string> }
+      automation.syncModelRenames(providerId, renames)
+    } catch { /* ignore */ }
+    ctx.ipc.broadcast('meta-changed', { scope: 'providers', ts: Date.now() })
+  })
+  const subscribeEmployee = (event: string) => {
+    unsubEmployeeEvents.push(ctx.services.events!.subscribe(event, () => {
+      ctx.ipc.broadcast('meta-changed', { scope: 'employees', ts: Date.now() })
+    }))
+  }
+  subscribeEmployee('employee:created')
+  subscribeEmployee('employee:updated')
+  subscribeEmployee('employee:deleted')
+  unsubEmployeeEvents.push(ctx.services.events!.subscribe('provider:changed', () => {
+    ctx.ipc.broadcast('meta-changed', { scope: 'providers', ts: Date.now() })
+  }))
+
+  scheduler.start()
 }
 
 export function deactivate(): void {
+  if (scheduler) {
+    scheduler.stop()
+    scheduler = null
+  }
   if (unsubRunEvent) {
     try { unsubRunEvent() } catch { /* ignore */ }
     unsubRunEvent = null
   }
-  if (db) {
-    try { db.close() } catch { /* ignore */ }
-    db = null
+  if (unsubConversationDeleted) {
+    unsubConversationDeleted()
+    unsubConversationDeleted = null
   }
-  ctxRef = null
+  if (unsubModelRenamed) {
+    unsubModelRenamed()
+    unsubModelRenamed = null
+  }
+  unsubEmployeeEvents.forEach((unsub) => { try { unsub() } catch { /* ignore */ } })
+  unsubEmployeeEvents = []
+  resetAutomationService()
+  closeDb()
+  setContext(null)
+}
+
+// ====== 自动化 IPC ======
+
+function registerAutomationIpc(ctx: PluginContext): void {
+  const service = getAutomationService(ctx)
+  const t = (key: string) => ctx.services.i18n.t(key)
+  const broadcastDataChanged = (scope: 'task' | 'run' | 'settings') => {
+    ctx.ipc.broadcast('data-changed', { scope, ts: Date.now() })
+  }
+
+  // ====== 任务 CRUD ======
+
+  ctx.ipc.handle('list-tasks', (params: any) => {
+    return service.listTasks(params || {})
+  })
+
+  ctx.ipc.handle('get-task', (payload: unknown) => {
+    const id = String(payload ?? '')
+    if (!id) return { error: t('automation.errors.idRequired') }
+    return service.getTask(id)
+  })
+
+  ctx.ipc.handle('create-task', (input: any) => {
+    if (!input?.title?.trim()) return { error: t('automation.errors.titleRequired') }
+    if (!input?.prompt?.trim()) return { error: t('automation.errors.promptRequired') }
+    if (!input?.employee_id) return { error: t('automation.errors.employeeRequired') }
+    if (!input?.provider_id) return { error: t('automation.errors.providerRequired') }
+    if (typeof input?.start_at !== 'number') return { error: t('automation.errors.startAtRequired') }
+    try {
+      const task = service.createTask(input)
+      broadcastDataChanged('task')
+      return task
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
+
+  ctx.ipc.handle('update-task', (input: any) => {
+    if (!input?.id) return { error: t('automation.errors.idRequired') }
+    try {
+      const task = service.updateTask(input)
+      if (task) broadcastDataChanged('task')
+      return task
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
+
+  ctx.ipc.handle('delete-task', async (params: any) => {
+    if (!params?.id) return { error: t('automation.errors.idRequired') }
+    try {
+      const ok = await service.deleteTask(params.id)
+      if (ok) broadcastDataChanged('task')
+      return { success: ok }
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
+
+  ctx.ipc.handle('toggle-task', (params: any) => {
+    if (!params?.id) return { error: t('automation.errors.idRequired') }
+    const task = service.toggleTask(params.id, params.enabled)
+    if (task) broadcastDataChanged('task')
+    return task
+  })
+
+  // ====== 执行 ======
+
+  ctx.ipc.handle('run-now', async (params: any) => {
+    if (!params?.id) return { error: t('automation.errors.idRequired') }
+    try {
+      const run = await service.runTask(params.id, 'manual')
+      broadcastDataChanged('run')
+      broadcastDataChanged('task')
+      return run
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
+
+  ctx.ipc.handle('preview-runs', (params: any) => {
+    if (!params?.task_id) return { error: t('automation.errors.idRequired') }
+    const task = service.getTask(params.task_id)
+    if (!task) return { error: t('automation.errors.taskNotFound') }
+    const count = Math.max(1, Math.min(10, params.count ?? 5))
+    const runs = service.previewNextRuns(task, count)
+    return { runs }
+  })
+
+  // ====== 运行历史 CRUD ======
+
+  ctx.ipc.handle('list-runs', (params: any) => {
+    return service.listRuns(params || {})
+  })
+
+  ctx.ipc.handle('delete-run', async (params: any) => {
+    if (!params?.id) return { error: t('automation.errors.idRequired') }
+    try {
+      const ok = await service.deleteRun(params.id)
+      if (ok) broadcastDataChanged('run')
+      return { success: ok }
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
+
+  ctx.ipc.handle('clear-runs', async (params: any) => {
+    try {
+      const count = await service.clearRuns(params?.task_id)
+      broadcastDataChanged('run')
+      return { success: true, count }
+    } catch (err: any) {
+      return { error: String(err?.message || err) }
+    }
+  })
 }

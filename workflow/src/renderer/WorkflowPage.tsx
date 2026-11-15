@@ -1,6 +1,6 @@
-/** 模板任务：模板库 / 画布编辑 / 运行详情 三视图切换 */
+/** 模板任务：模板库 / 画布编辑 / 运行详情 三视图切换 + 自动化任务 */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { theme } from 'antd'
+import { Segmented, theme } from 'antd'
 import { usePageVisible } from '@workavatar/plugin-sdk/renderer'
 import type { PluginWorkflowRun } from '@workavatar/plugin-sdk'
 import { invoke, onRunEvent, onTemplatesChanged, t } from './host'
@@ -10,8 +10,11 @@ import { TemplateList } from './TemplateList'
 import { CanvasEditor } from './CanvasEditor'
 import { RunStartModal, RunHistoryDrawer } from './RunDialog'
 import { RunPage } from './RunPage'
+import AutomationPage from './automation/AutomationPage'
 import type { WorkflowTemplate } from '../shared/types'
 import './workflow.css'
+
+type ModuleKey = 'templates' | 'automation'
 
 /** 新建模板的空白流程（含默认输入/智能体/结束节点与示例入参，保存后可直接运行与改造） */
 function blankTemplate(): WorkflowTemplate {
@@ -63,6 +66,7 @@ export function WorkflowPage() {
   const closeEditor = useWorkflowStore(s => s.closeEditor)
   const startRunView = useWorkflowStore(s => s.startRunView)
 
+  const [moduleKey, setModuleKey] = useState<ModuleKey>('templates')
   const [runTarget, setRunTarget] = useState<WorkflowTemplate | null>(null)
   const [historyOpen, setHistoryOpen] = useState(false)
 
@@ -161,16 +165,34 @@ export function WorkflowPage() {
       ) : null}
 
       {view === 'list' ? (
-        <TemplateList
-          templates={templates}
-          loading={loading}
-          runs={runs}
-          onRun={setRunTarget}
-          onEdit={openEditor}
-          onCreate={() => openEditor(blankTemplate())}
-          onHistory={() => setHistoryOpen(true)}
-          onChanged={() => { void reload(); void loadRuns() }}
-        />
+        <div className="wf-shell">
+          <div className="wf-module-bar">
+            <Segmented
+              value={moduleKey}
+              onChange={(value) => setModuleKey(value as ModuleKey)}
+              options={[
+                { label: t('module.templates'), value: 'templates' },
+                { label: t('module.automation'), value: 'automation' },
+              ]}
+            />
+          </div>
+          <div className="wf-module-body">
+            {moduleKey === 'templates' ? (
+              <TemplateList
+                templates={templates}
+                loading={loading}
+                runs={runs}
+                onRun={setRunTarget}
+                onEdit={openEditor}
+                onCreate={() => openEditor(blankTemplate())}
+                onHistory={() => setHistoryOpen(true)}
+                onChanged={() => { void reload(); void loadRuns() }}
+              />
+            ) : (
+              <AutomationPage />
+            )}
+          </div>
+        </div>
       ) : null}
 
       <RunStartModal

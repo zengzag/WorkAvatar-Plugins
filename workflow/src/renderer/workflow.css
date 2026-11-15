@@ -15,6 +15,26 @@
   box-sizing: border-box;
 }
 
+/* ========== 模块切换（模板任务 / 自动化） ========== */
+.wf-shell {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+.wf-module-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  min-height: 48px;
+  padding: 0 20px;
+  border-bottom: 1px solid var(--wf-border);
+}
+.wf-module-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
 /* ========== 通用 ========== */
 .wf-list-page {
   height: 100%;

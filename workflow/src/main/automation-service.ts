@@ -1,7 +1,6 @@
 /**
- * 自动化服务（插件自包含）。
- * 差异点：
- * - DB 改为插件分库（ctx.storage.openSqlite('index')），automation_tasks / automation_runs 表在建库时自建
+ * 自动化服务（随模板任务插件交付，自包含）。
+ * - DB 使用插件共享分库（getDb() → index.db），automation_tasks / automation_runs 表在迁移与初始化时自建
  * - 任务执行改用 ctx.services.execute.execute({ kind: 'agent-chat', ... })（底层 EmployeeAgentService.chatStream，精细控制 provider/model/high_permission 等）
  * - 通知改用 ctx.services.notification
  * - conversation 删除双向同步：index.ts 订阅 ctx.services.events 的 conversation:deleted 并调用 deleteRunByConversation 清理关联 run
@@ -9,6 +8,7 @@
  */
 import * as crypto from 'crypto'
 import type { PluginContext, PluginDatabase } from '@workavatar/plugin-sdk'
+import { getDb } from './db'
 
 function generateId(): string {
   return crypto.randomBytes(12).toString('hex')
@@ -180,7 +180,7 @@ class AutomationService {
 
   constructor(ctx: PluginContext) {
     this.ctx = ctx
-    this.db = ctx.storage.openSqlite('index')
+    this.db = getDb()
     // 幂等建表：迁移可能因 legacy 为空而提前返回，此处兜底确保表存在
     ensureAutomationTables(this.db)
   }
@@ -350,30 +350,6 @@ class AutomationService {
     this.db.prepare(
       'UPDATE automation_tasks SET is_enabled = ?, next_run_at = ?, updated_at = ? WHERE id = ?'
     ).run(enabled ? 1 : 0, nextRunAt, now, id)
-    return this.getTask(id)
-  }
-
-  async moveTask(id: string, targetEmployeeId: string): Promise<AutomationTask | null> {
-    const task = this.getTask(id)
-    if (!task) return null
-    if (task.last_status === 'running') {
-      throw new Error('Task is running, cannot move')
-    }
-    const now = Math.floor(Date.now() / 1000)
-    const runs = this.db.prepare(
-      'SELECT conversation_id FROM automation_runs WHERE task_id = ? AND conversation_id IS NOT NULL'
-    ).all(id) as { conversation_id: string }[]
-    this.db.transaction(() => {
-      this.db.prepare(
-        'UPDATE automation_tasks SET employee_id = ?, updated_at = ? WHERE id = ?'
-      ).run(targetEmployeeId, now, id)
-    })()
-    for (const r of runs) {
-      if (r.conversation_id) {
-        try { await this.updateConversationEmployee(r.conversation_id, targetEmployeeId) } catch { /* ignore */ }
-      }
-    }
-    this.ctx.services.logger.info(`Task ${id} moved to employee ${targetEmployeeId}`)
     return this.getTask(id)
   }
 
@@ -917,7 +893,6 @@ class AutomationService {
         body,
         clickTarget: 'automation',
         clickId,
-        source: 'automation',
         // 主窗口激活时的 antd 通知按当前语言二次本地化（系统通知已在上方本地化）
         i18nTitleKey: result === 'success' ? 'automation.notifyCompleted' : 'automation.notifyFailed',
         i18nKey: result === 'success' ? 'automation.notifyDuration' : 'automation.notifyError',
@@ -951,10 +926,6 @@ class AutomationService {
 
   private async deleteConversation(id: string): Promise<void> {
     await this.ctx.services.data!.mutate('conversations', 'delete', { id })
-  }
-
-  private async updateConversationEmployee(id: string, employeeId: string): Promise<void> {
-    await this.ctx.services.data!.mutate('conversations', 'update', { id, employee_id: employeeId })
   }
 
   // ====== 工具方法 ======

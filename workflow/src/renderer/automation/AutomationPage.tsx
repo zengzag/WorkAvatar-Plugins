@@ -3,7 +3,7 @@ import { Button, Space, Segmented, theme, Input, Select } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { useAutomation } from './useAutomation'
-import { auto as autoBridge } from './store'
+import { auto as autoBridge } from './automation-bridge'
 import AutomationTaskList from './components/AutomationTaskList'
 import AutomationHistoryList from './components/AutomationHistoryList'
 import AutomationTaskForm, { type TaskFormMode } from './components/AutomationTaskForm'
@@ -20,8 +20,16 @@ interface Employee {
   status: string
 }
 
+/** 宿主运行时全局 API（插件不 import 宿主源码，仅按需读取已注入的 electronAPI） */
+interface HostWindowApi {
+  electronAPI?: {
+    employee?: { list?: () => Promise<unknown> }
+    llm?: { getProviders?: () => Promise<unknown> }
+  }
+}
+
 const AutomationPage: React.FC = () => {
-  const { t } = useTranslation('automation')
+  const { t } = useTranslation('workflow')
   const { token } = theme.useToken()
   const auto = useAutomation()
 
@@ -34,7 +42,7 @@ const AutomationPage: React.FC = () => {
 
   const loadEmployees = useCallback(async () => {
     try {
-      const empResult = await window.electronAPI.employee.list()
+      const empResult = await (window as HostWindowApi).electronAPI?.employee?.list?.()
       if (Array.isArray(empResult)) setEmployees(empResult as Employee[])
       else if (empResult && Array.isArray((empResult as any).list)) setEmployees((empResult as any).list)
     } catch (err) {
@@ -44,7 +52,7 @@ const AutomationPage: React.FC = () => {
 
   const loadProviders = useCallback(async () => {
     try {
-      const result = await window.electronAPI.llm.getProviders()
+      const result = await (window as HostWindowApi).electronAPI?.llm?.getProviders?.()
       if (Array.isArray(result)) setProviders(result as any[])
     } catch (err) {
       console.error('Failed to load providers:', err)

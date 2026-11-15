@@ -35,7 +35,7 @@ const AutomationTaskList: React.FC<AutomationTaskListProps> = ({
   tasks, loading, employees,
   onCreate, onEdit, onDelete, onToggle, onRunNow, onPreviewRuns,
 }) => {
-  const { t } = useTranslation('automation')
+  const { t } = useTranslation('workflow')
   const { token } = theme.useToken()
   const [previewOpenId, setPreviewOpenId] = useState<string | null>(null)
   const [previewTimes, setPreviewTimes] = useState<number[]>([])

@@ -1,5 +1,4 @@
 import { create } from 'zustand'
-import { immer } from 'zustand/middleware/immer'
 import type { AutomationTask, AutomationRun, TaskFilters, RunFilters } from './types'
 
 export type AutomationTab = 'tasks' | 'history'
@@ -35,17 +34,15 @@ const initialState: AutomationState = {
   loadingRuns: false,
 }
 
-export const useAutomationStore = create<AutomationState & AutomationActions>()(
-  immer((set) => ({
-    ...initialState,
+export const useAutomationStore = create<AutomationState & AutomationActions>()((set) => ({
+  ...initialState,
 
-    setTasks: (tasks) => set((s) => { s.tasks = tasks }),
-    setRuns: (runs) => set((s) => { s.runs = runs }),
-    setTaskFilters: (filters) => set((s) => { s.taskFilters = { ...s.taskFilters, ...filters } }),
-    setRunFilters: (filters) => set((s) => { s.runFilters = { ...s.runFilters, ...filters } }),
-    setActiveTab: (tab) => set((s) => { s.activeTab = tab }),
-    setLoadingTasks: (loading) => set((s) => { s.loadingTasks = loading }),
-    setLoadingRuns: (loading) => set((s) => { s.loadingRuns = loading }),
-    resetFilters: () => set((s) => { s.taskFilters = {}; s.runFilters = {} }),
-  }))
-)
+  setTasks: (tasks) => set({ tasks }),
+  setRuns: (runs) => set({ runs }),
+  setTaskFilters: (filters) => set((s) => ({ taskFilters: { ...s.taskFilters, ...filters } })),
+  setRunFilters: (filters) => set((s) => ({ runFilters: { ...s.runFilters, ...filters } })),
+  setActiveTab: (activeTab) => set({ activeTab }),
+  setLoadingTasks: (loadingTasks) => set({ loadingTasks }),
+  setLoadingRuns: (loadingRuns) => set({ loadingRuns }),
+  resetFilters: () => set({ taskFilters: {}, runFilters: {} }),
+}))

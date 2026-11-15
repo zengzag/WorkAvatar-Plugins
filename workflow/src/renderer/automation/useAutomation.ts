@@ -11,7 +11,7 @@ import type {
   ListAutomationRunsParams,
 } from './types'
 import { useAutomationStore } from './automation.store'
-import { auto } from './store'
+import { auto } from './automation-bridge'
 
 /**
  * 自动化模块统一 Hook：
@@ -26,7 +26,7 @@ export function useAutomation() {
     setTasks, setRuns, setTaskFilters, setRunFilters, setActiveTab,
     setLoadingTasks, setLoadingRuns,
   } = useAutomationStore()
-  const { t } = useTranslation('automation')
+  const { t } = useTranslation('workflow')
 
   const refreshTasks = useCallback(async () => {
     setLoadingTasks(true)
@@ -118,7 +118,7 @@ export function useAutomation() {
   const previewRuns = useCallback(async (params: PreviewRunsParams): Promise<number[]> => {
     const result = await auto.previewRuns(params)
     if (result?.error) return []
-    return (result?.runs as number[]) || []
+    return ((result as { runs?: number[] })?.runs) || []
   }, [])
 
   // ====== Run 操作 ======

@@ -37,7 +37,7 @@ const AutomationHistoryList: React.FC<AutomationHistoryListProps> = ({
   runs, loading, employees, tasks,
   onDelete, onClearAll, onJump,
 }) => {
-  const { t } = useTranslation('automation')
+  const { t } = useTranslation('workflow')
   const { token } = theme.useToken()
 
   const employeeName = useCallback((id: string) => employees.find((e) => e.id === id)?.name || id, [employees])

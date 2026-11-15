@@ -1,7 +1,6 @@
 /**
- * 自动化任务调度器（插件自包含）。
- * 差异点：
- * - 不再继承 ScheduledTaskBase，改用 ctx.services.scheduler.every(30s) 定时扫描
+ * 自动化任务调度器（随模板任务插件交付）。
+ * - 使用 ctx.services.scheduler.every(30s) 定时扫描
  * - 启动时调用 recoverOrphanRuns 清理崩溃残留
  */
 import type { PluginContext } from '@workavatar/plugin-sdk'
