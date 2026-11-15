@@ -3,6 +3,7 @@
  */
 import { useCallback, useEffect, useRef } from 'react'
 import { App } from 'antd'
+import Vditor from 'vditor'
 import {
   useNotesStore,
   hostT,
@@ -19,9 +20,15 @@ import {
   moveNote as moveNoteApi,
   copyNote as copyNoteApi,
   deleteNote as deleteNoteApi,
+  importExternal,
+  pickMarkdownFiles,
+  downloadTextFile,
+  getAbsolutePath,
   openDiary,
   onDataChanged,
 } from './store'
+import { VDITOR_CDN } from './constants'
+import { buildHtmlDocument, baseName, dirOf } from './utils'
 import type { NoteNode, NotesSettings, PathMapping } from './types'
 
 export function useNotes() {
@@ -144,7 +151,7 @@ export function useNotes() {
     return saveTabContent(activeTabId)
   }, [activeTabId, saveTabContent])
 
-  const openNote = useCallback(async (relPath: string, tabId?: string) => {
+  const openNote = useCallback(async (relPath: string, tabId?: string, locate?: string) => {
     try {
       // 切换文档前先保存当前激活 Tab 的脏内容，避免自动保存未触发导致编辑丢失
       const st = useNotesStore.getState()
@@ -161,6 +168,7 @@ export function useNotes() {
       const currentSt = useNotesStore.getState()
       const targetTabId = tabId || currentSt.activeTabId || currentSt.createEmptyTab()
       openNoteInTab(targetTabId, relPath, (note as any).content, (note as any).mtime)
+      if (locate) useNotesStore.getState().setActiveTabLocateText(locate)
       await persistTabs()
     } catch (err: any) {
       message.error(err?.message || hostT('openFailed'))
@@ -336,6 +344,67 @@ export function useNotes() {
     } catch { /* ignore */ }
   }, [setSettings, persistSettings])
 
+  /** 通过系统文件选择框导入 Markdown 文件到指定文件夹（默认仓库根目录） */
+  const importFiles = useCallback(async (destParentRelPath = ''): Promise<number> => {
+    const paths = await pickMarkdownFiles()
+    if (paths.length === 0) return 0
+    let imported = 0
+    for (const absPath of paths) {
+      try {
+        const ok = await importExternal(absPath, destParentRelPath)
+        if (ok) imported++
+      } catch { /* 单个文件失败不阻断其余导入 */ }
+    }
+    if (imported > 0) {
+      message.success(hostT('importSuccess', { count: imported }))
+      await refreshTree()
+    }
+    return imported
+  }, [refreshTree, message])
+
+  /** 导出当前激活笔记为独立 HTML（图片按笔记所在目录解析） */
+  const exportCurrentAsHtml = useCallback(async (): Promise<boolean> => {
+    const state = useNotesStore.getState()
+    const tab = state.tabs.find((t) => t.id === state.activeTabId)
+    if (!tab || (!tab.relPath && !tab.externalAbsPath)) return false
+    try {
+      const fileName = baseName(tab.relPath || tab.externalAbsPath || '')
+      const noteName = fileName.replace(/\.md$/i, '') || hostT('untitledNote')
+      let dirAbs = ''
+      if (tab.externalAbsPath) {
+        dirAbs = dirOf(tab.externalAbsPath)
+      } else if (tab.relPath) {
+        dirAbs = dirOf(await getAbsolutePath(tab.relPath))
+      }
+      const baseHref = dirAbs
+        ? `file:///${encodeURI(dirAbs.replace(/\\/g, '/').replace(/\/?$/, '/'))}`
+        : undefined
+      const body = await Vditor.md2html(tab.content, { cdn: VDITOR_CDN, mode: 'light', theme: { current: 'light' } })
+      downloadTextFile(`${noteName}.html`, buildHtmlDocument(noteName, body, baseHref), 'text/html;charset=utf-8')
+      return true
+    } catch (err: any) {
+      message.error(err?.message || hostT('exportFailed'))
+      return false
+    }
+  }, [message])
+
+  /** 分批关闭标签页（先落盘脏内容，再统一持久化标签状态） */
+  const closeManyTabs = useCallback(async (tabIds: string[]) => {
+    for (const id of tabIds) {
+      const st = useNotesStore.getState()
+      const tab = st.tabs.find((t) => t.id === id)
+      if (!tab) continue
+      if ((tab.relPath || tab.externalAbsPath) && tab.saveStatus === 'dirty') {
+        await saveTabContent(id)
+      }
+      useNotesStore.getState().closeTab(id)
+    }
+    if (useNotesStore.getState().tabs.length === 0) {
+      useNotesStore.getState().createEmptyTab()
+    }
+    await persistTabs()
+  }, [saveTabContent, persistTabs])
+
   const handleSwitchTab = useCallback(async (tabId: string) => {
     // 切换 Tab 前先保存当前激活 Tab 的脏内容，避免自动保存未触发导致编辑丢失
     if (tabId !== activeTabId) {
@@ -411,8 +480,11 @@ export function useNotes() {
     setContent, setLocateText, reset,
     switchTab: handleSwitchTab,
     closeTab: handleCloseTab,
+    closeManyTabs,
     updateTabContent,
     saveTabContent,
+    importFiles,
+    exportCurrentAsHtml,
     clearTabLocateText,
   }
 }

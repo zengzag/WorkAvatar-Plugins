@@ -1,9 +1,36 @@
 import { memo, useEffect, useMemo, useRef, useCallback, useState } from 'react'
-import { theme, Dropdown } from 'antd'
+import { theme, Dropdown, App, Modal, Input, InputNumber, Switch, Button, Tooltip } from 'antd'
 import type { MenuProps } from 'antd'
+import {
+  InsertRowAboveOutlined,
+  InsertRowBelowOutlined,
+  InsertRowLeftOutlined,
+  InsertRowRightOutlined,
+  DeleteRowOutlined,
+  DeleteColumnOutlined,
+  CopyOutlined,
+  BoldOutlined,
+  ItalicOutlined,
+  StrikethroughOutlined,
+  CodeOutlined,
+  LinkOutlined,
+} from '@ant-design/icons'
 import Vditor from 'vditor'
 import 'vditor/dist/index.css'
-import { useAppearance, hostT, saveImage } from '../store'
+import { useAppearance, hostT, saveImage, getAbsolutePath, openExternal } from '../store'
+import { VDITOR_CDN } from '../constants'
+import EditorToolbar from './EditorToolbar'
+import {
+  dirOf,
+  dirToAppFileUrl,
+  resolveNoteAssetUrl,
+  resolveNoteRelPath,
+  parseTSV,
+  looksLikeTSV,
+  normalizeTsvRows,
+  rowsToMarkdownTable,
+  emptyMarkdownTable,
+} from '../utils'
 import type { NoteEditorMode } from '../types'
 
 interface Props {
@@ -12,17 +39,81 @@ interface Props {
   mode: NoteEditorMode
   saveStatus: 'saved' | 'saving' | 'dirty'
   locateText: string | null
+  relPath: string | null
+  externalAbsPath: string | null
   onContentChange: (content: string) => void
   onSave: () => void
   onLocateHandled: () => void
   onSelectionChange?: (count: number) => void
+  onOpenNote?: (relPath: string) => void
 }
 
 const AUTOSAVE_DELAY = 800
-const VDITOR_CDN = import.meta.env.DEV ? '/vditor' : './vditor'
 
 function toVditorMode(mode: NoteEditorMode): 'ir' | 'sv' {
   return mode === 'split' ? 'sv' : 'ir'
+}
+
+/** 从 Vditor IR 链接节点文本中提取目标地址（[text](url) 或裸 url） */
+function extractIrLinkHref(element: HTMLElement): string {
+  const text = (element.textContent || '').trim()
+  const md = /\]\(([^)\s]+)\)/.exec(text)
+  if (md) return md[1]
+  const paren = /\(([^)\s]+)\)/.exec(text)
+  if (paren) return paren[1]
+  const anchor = element.querySelector('a')?.getAttribute('href')
+  return anchor || ''
+}
+
+function slugifyHeading(text: string): string {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[\s]+/g, '-')
+    .replace(/[^\w\u4e00-\u9fa5-]/g, '')
+}
+
+/** 文档内锚点跳转：优先 id，其次按标题文本/ slug 匹配 */
+function scrollToAnchor(root: HTMLElement, fragment: string): void {
+  let id = fragment
+  try {
+    id = decodeURIComponent(fragment)
+  } catch { /* 保持原文 */ }
+  const byId = root.querySelector(`[id="${id.replace(/"/g, '\\"')}"]`) as HTMLElement | null
+  if (byId) {
+    byId.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    return
+  }
+  const normalized = id.replace(/[-_]+/g, ' ').toLowerCase()
+  const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'))
+  const target = headings.find((heading) => {
+    const text = (heading.textContent || '').trim()
+    return text.toLowerCase() === normalized || slugifyHeading(text) === id.toLowerCase()
+  })
+  target?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+
+/** 链接输入归一化：无协议且非锚点/相对路径时补 https:// */
+function normalizeLinkUrl(raw: string): string {
+  const value = raw.trim()
+  if (!value) return ''
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value)) return value
+  if (value.startsWith('#') || value.startsWith('/') || value.startsWith('./') || value.startsWith('../')) return value
+  return `https://${value}`
+}
+
+/** 从剪贴板 HTML 中提取第一个表格为二维文本（用于贴入已有表格） */
+function htmlTableToRows(html: string): string[][] {
+  try {
+    const doc = new DOMParser().parseFromString(html, 'text/html')
+    const table = doc.querySelector('table')
+    if (!table) return []
+    return Array.from(table.querySelectorAll('tr')).map((tr) =>
+      Array.from(tr.querySelectorAll('th, td')).map((cell) => (cell.textContent || '').replace(/\s+/g, ' ').trim())
+    )
+  } catch {
+    return []
+  }
 }
 
 // 表格区域选择辅助：计算矩形范围内所有单元格
@@ -81,12 +172,7 @@ function tableCellsToTSV(start: HTMLTableCellElement, end: HTMLTableCellElement)
   return lines.join('\n')
 }
 
-// 解析 TSV 为二维数组（去掉 Excel 尾随空行）
-function parseTSV(text: string): string[][] {
-  const lines = text.replace(/\r\n?/g, '\n').split('\n')
-  while (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
-  return lines.map(line => line.split('\t'))
-}
+// 解析 TSV 为二维数组（去掉 Excel 尾随空行）见 utils.parseTSV
 
 function cleanWordHtml(html: string): string {
   let cleaned = html
@@ -102,6 +188,10 @@ function cleanWordHtml(html: string): string {
   cleaned = cleaned.replace(/\s+style=(['"])(?:mso-|font-|text-|tab-|margin|padding)[^'"]*\1/gi, '')
   cleaned = cleaned.replace(/<(\w+)(?:\s+xmlns:\w+="[^"]*")+/g, '<$1')
   cleaned = cleaned.replace(/<\/?(?:html|head|body|meta|link|title)[^>]*>/gi, '')
+  // 复选框（Notion/GitHub/网页）→ 任务列表文本，列表项前缀由 li 转换补上 "- "
+  cleaned = cleaned.replace(/<input\b[^>]*type=["']?checkbox["']?[^>]*>/gi, (tag) =>
+    /\bchecked\b/i.test(tag) ? '[x] ' : '[ ] '
+  )
   return cleaned
 }
 
@@ -269,8 +359,6 @@ function nodeToMarkdown(node: Node, listIndent = ''): string {
     case 'span':
     case 'font':
     case 'label':
-    case 'sub':
-    case 'sup':
     case 'mark': {
       let result = children
       if (isBold(el)) result = `**${result.trim()}**`
@@ -279,6 +367,10 @@ function nodeToMarkdown(node: Node, listIndent = ''): string {
       if (isUnderline(el)) result = `<u>${result}</u>`
       return result
     }
+    case 'sup':
+      return children ? `<sup>${children.trim()}</sup>` : ''
+    case 'sub':
+      return children ? `<sub>${children.trim()}</sub>` : ''
     default:
       return children
   }
@@ -335,12 +427,13 @@ function convertTableToMarkdown(tableEl: HTMLElement): string {
 }
 
 const VditorEditorInner: React.FC<Props> = ({
-  content, mode, saveStatus, locateText,
-  onContentChange, onSave, onLocateHandled, onSelectionChange,
+  content, mode, saveStatus, locateText, relPath, externalAbsPath,
+  onContentChange, onSave, onLocateHandled, onSelectionChange, onOpenNote,
 }) => {
   const { token } = theme.useToken()
   const t = hostT
   const { isDark, locale } = useAppearance()
+  const { message } = App.useApp()
 
   const containerRef = useRef<HTMLDivElement | null>(null)
   const previewRef = useRef<HTMLDivElement | null>(null)
@@ -357,10 +450,131 @@ const VditorEditorInner: React.FC<Props> = ({
   useEffect(() => { onSaveRef.current = onSave }, [onSave])
   useEffect(() => { onSelectionChangeRef.current = onSelectionChange }, [onSelectionChange])
 
+  // 笔记相对图片（attachments/...）需要 app-file:// 绝对 URL 才能在渲染进程显示
+  const [assetBaseUrl, setAssetBaseUrl] = useState<string | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const resolveBase = async () => {
+      if (externalAbsPath) {
+        if (!cancelled) setAssetBaseUrl(dirToAppFileUrl(dirOf(externalAbsPath)))
+        return
+      }
+      if (!relPath) {
+        if (!cancelled) setAssetBaseUrl(null)
+        return
+      }
+      try {
+        const abs = await getAbsolutePath(relPath)
+        if (!cancelled) setAssetBaseUrl(dirToAppFileUrl(dirOf(abs)))
+      } catch {
+        if (!cancelled) setAssetBaseUrl(null)
+      }
+    }
+    resolveBase()
+    return () => { cancelled = true }
+  }, [relPath, externalAbsPath])
+
+  const resolveImages = useCallback((root: HTMLElement | null) => {
+    if (!root || !assetBaseUrl) return
+    root.querySelectorAll('img').forEach((node) => {
+      const img = node as HTMLImageElement
+      const src = img.getAttribute('src') || ''
+      const resolved = resolveNoteAssetUrl(assetBaseUrl, src)
+      if (resolved !== src) img.setAttribute('src', resolved)
+    })
+  }, [assetBaseUrl])
+
+  useEffect(() => {
+    if (!assetBaseUrl) return
+    const roots = [containerRef.current, previewRef.current].filter((el): el is HTMLDivElement => !!el)
+    if (roots.length === 0) return
+    const run = () => roots.forEach((root) => resolveImages(root))
+    run()
+    const observer = new MutationObserver(run)
+    roots.forEach((root) => observer.observe(root, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src'],
+    }))
+    return () => observer.disconnect()
+  }, [assetBaseUrl, resolveImages, isReadOnly])
+
+  // 链接点击：阅读模式直接打开；编辑模式 Ctrl/Cmd+点击打开（避免干扰光标编辑）
+  useEffect(() => {
+    const roots = [containerRef.current, previewRef.current].filter((el): el is HTMLDivElement => !!el)
+    if (roots.length === 0) return
+    const handleClick = (e: MouseEvent) => {
+      const modified = e.ctrlKey || e.metaKey
+      if (!isReadOnly && !modified) return
+      const target = e.target as HTMLElement
+      const anchor = target.closest('a') as HTMLAnchorElement | null
+      const irLink = target.closest('[data-type="a"]') as HTMLElement | null
+      if (!anchor && !irLink) return
+      const href = anchor?.getAttribute('href') || (irLink ? extractIrLinkHref(irLink) : '')
+      if (!href) return
+      if (href.startsWith('#')) {
+        e.preventDefault()
+        scrollToAnchor(e.currentTarget as HTMLElement, href.slice(1))
+        return
+      }
+      if (/^(https?:|mailto:)/i.test(href)) {
+        e.preventDefault()
+        openExternal(href).catch(() => { /* ignore */ })
+        return
+      }
+      if (relPath) {
+        const targetRel = resolveNoteRelPath(relPath, href)
+        if (targetRel) {
+          e.preventDefault()
+          onOpenNote?.(targetRel)
+        }
+      }
+    }
+    roots.forEach((root) => root.addEventListener('click', handleClick, true))
+    return () => roots.forEach((root) => root.removeEventListener('click', handleClick, true))
+  }, [isReadOnly, relPath, onOpenNote])
+
   // 表格矩形选区状态：拖动 td/th 生成，仅在 IR 模式生效
   const tableSelRef = useRef<{ start: HTMLTableCellElement; end: HTMLTableCellElement } | null>(null)
-  // 右键命中的表格单元格，用于行/列操作
+  // 右键/光标命中的表格单元格，用于行/列操作
   const [tableCell, setTableCell] = useState<HTMLTableCellElement | null>(null)
+  const [tableToolbar, setTableToolbar] = useState<{ top: number; left: number } | null>(null)
+  const tableToolbarHoverRef = useRef(false)
+  const [selectionBubble, setSelectionBubble] = useState<{ top: number; left: number } | null>(null)
+  const selectionBubbleHoverRef = useRef(false)
+
+  const [linkModalOpen, setLinkModalOpen] = useState(false)
+  const [linkText, setLinkText] = useState('')
+  const [linkUrl, setLinkUrl] = useState('')
+  const [tableModalOpen, setTableModalOpen] = useState(false)
+  const [tableRows, setTableRows] = useState(3)
+  const [tableCols, setTableCols] = useState(3)
+  const [tableHeader, setTableHeader] = useState(true)
+  const [imageDragOver, setImageDragOver] = useState(false)
+
+  /** 当前光标所在的表格单元格（用于表格工具栏、Tab 导航与粘贴） */
+  const getCurrentCell = useCallback((): HTMLTableCellElement | null => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return null
+    const node = sel.getRangeAt(0).startContainer
+    const element = node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : node.parentElement
+    const cell = element?.closest('td, th') as HTMLTableCellElement | null
+    return cell && containerRef.current?.contains(cell) ? cell : null
+  }, [])
+
+  /** 光标是否位于代码块/行内代码中（此时粘贴保持原始文本，不做表格/链接转换） */
+  const isCursorInCodeBlock = useCallback((): boolean => {
+    const sel = window.getSelection()
+    if (!sel || sel.rangeCount === 0) return false
+    const node = sel.getRangeAt(0).startContainer
+    const element = node.nodeType === Node.ELEMENT_NODE ? node as HTMLElement : node.parentElement
+    if (!element) return false
+    if (element.closest('code')) return true
+    const root = containerRef.current?.querySelector('.vditor-ir pre.vditor-reset') as HTMLElement | null
+    const pre = element.closest('pre')
+    return !!pre && !!root && pre !== root && root.contains(pre)
+  }, [])
 
   const clearTableSelection = useCallback(() => {
     // 编辑器容器与预览容器都可能存在选中单元格，需同时清理
@@ -493,16 +707,128 @@ const VditorEditorInner: React.FC<Props> = ({
     }
   }, [isReadOnly, vditorMode, clearTableSelection, updateTableHighlight])
 
-  // 表格选区复制：通过隐藏 textarea + execCommand 主动写入剪贴板。
-  // 拖拽选区会清空文本选区，浏览器默认 copy 事件不会触发，故用 keydown 拦截。
-  const copyTableSelectionToClipboard = useCallback(() => {
-    const sel = tableSelRef.current
-    if (!sel) return false
-    const tsv = tableCellsToTSV(sel.start, sel.end)
-    if (!tsv) return false
+  // 光标进入表格时展示浮动操作条（增删行列、复制表格）
+  useEffect(() => {
+    if (isReadOnly || vditorMode !== 'ir') {
+      setTableToolbar(null)
+      return
+    }
+    const container = containerRef.current
+    if (!container) return
+    let raf = 0
+    const update = () => {
+      if (tableToolbarHoverRef.current) return
+      const selection = window.getSelection()
+      if (selection && !selection.isCollapsed) {
+        setTableToolbar(null)
+        return
+      }
+      const cell = getCurrentCell()
+      if (!cell) {
+        setTableCell(null)
+        setTableToolbar(null)
+        return
+      }
+      setTableCell(cell)
+      const containerRect = container.getBoundingClientRect()
+      const cellRect = cell.getBoundingClientRect()
+      const tableRect = (cell.closest('table') as HTMLTableElement | null)?.getBoundingClientRect() || cellRect
+      const toolbarWidth = 250
+      const left = Math.min(
+        Math.max(tableRect.left - containerRect.left, 4),
+        Math.max(4, containerRect.width - toolbarWidth),
+      )
+      // 优先放在整张表格上方，空间不足时放在当前单元格下方
+      let top = tableRect.top - containerRect.top - 36
+      if (top < 2) top = cellRect.bottom - containerRect.top + 6
+      setTableToolbar({ top, left })
+    }
+    const schedule = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(update)
+    }
+    const hide = () => {
+      cancelAnimationFrame(raf)
+      setTableToolbar(null)
+    }
+    document.addEventListener('selectionchange', schedule)
+    container.addEventListener('click', schedule)
+    container.addEventListener('keyup', schedule)
+    const scrollEl = container.querySelector('.vditor-ir') as HTMLElement | null
+    scrollEl?.addEventListener('scroll', hide, { passive: true })
+    schedule()
+    return () => {
+      cancelAnimationFrame(raf)
+      document.removeEventListener('selectionchange', schedule)
+      container.removeEventListener('click', schedule)
+      container.removeEventListener('keyup', schedule)
+      scrollEl?.removeEventListener('scroll', hide)
+    }
+  }, [isReadOnly, vditorMode, getCurrentCell])
+
+  // 选中文本时展示浮动格式工具条（加粗/斜体/删除线/行内代码/链接）
+  useEffect(() => {
+    if (isReadOnly || vditorMode !== 'ir') {
+      setSelectionBubble(null)
+      return
+    }
+    const container = containerRef.current
+    if (!container) return
+    let raf = 0
+    const update = () => {
+      if (selectionBubbleHoverRef.current) return
+      const selection = window.getSelection()
+      if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
+        setSelectionBubble(null)
+        return
+      }
+      const range = selection.getRangeAt(0)
+      if (!container.contains(range.commonAncestorContainer)) {
+        setSelectionBubble(null)
+        return
+      }
+      const rect = range.getBoundingClientRect()
+      if (rect.width === 0 && rect.height === 0) {
+        setSelectionBubble(null)
+        return
+      }
+      const containerRect = container.getBoundingClientRect()
+      const width = 190
+      const left = Math.min(
+        Math.max(rect.left - containerRect.left + rect.width / 2, width / 2 + 4),
+        Math.max(width / 2 + 4, containerRect.width - width / 2 - 4),
+      )
+      let top = rect.top - containerRect.top - 36
+      if (top < 2) top = rect.bottom - containerRect.top + 8
+      setSelectionBubble({ top, left })
+    }
+    const schedule = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(update)
+    }
+    const hide = () => {
+      if (!selectionBubbleHoverRef.current) setSelectionBubble(null)
+    }
+    document.addEventListener('selectionchange', schedule)
+    container.addEventListener('mouseup', schedule)
+    container.addEventListener('keyup', schedule)
+    const scrollEl = container.querySelector('.vditor-ir') as HTMLElement | null
+    scrollEl?.addEventListener('scroll', hide, { passive: true })
+    return () => {
+      cancelAnimationFrame(raf)
+      document.removeEventListener('selectionchange', schedule)
+      container.removeEventListener('mouseup', schedule)
+      container.removeEventListener('keyup', schedule)
+      scrollEl?.removeEventListener('scroll', hide)
+    }
+  }, [isReadOnly, vditorMode])
+
+  // 通过隐藏 textarea + execCommand 写入剪贴板（不依赖焦点与异步权限）
+  const writeClipboardText = useCallback((text: string): boolean => {
+    if (!text) return false
     const activeEl = document.activeElement as HTMLElement | null
     const textarea = document.createElement('textarea')
-    textarea.value = tsv
+    textarea.value = text
     textarea.style.position = 'fixed'
     textarea.style.top = '-9999px'
     textarea.style.opacity = '0'
@@ -517,6 +843,25 @@ const VditorEditorInner: React.FC<Props> = ({
     }
     return ok
   }, [])
+
+  // 表格选区复制：拖拽选区会清空文本选区，浏览器默认 copy 事件不会触发，故用 keydown 拦截。
+  const copyTableSelectionToClipboard = useCallback(() => {
+    const sel = tableSelRef.current
+    if (!sel) return false
+    return writeClipboardText(tableCellsToTSV(sel.start, sel.end))
+  }, [writeClipboardText])
+
+  /** 复制整张表格为 TSV（可直接粘贴到 Excel） */
+  const copyWholeTable = useCallback(() => {
+    const table = getCurrentCell()?.closest('table')
+    if (!table) return
+    const tsv = Array.from(table.querySelectorAll('tr'))
+      .map((tr) => Array.from(tr.querySelectorAll('td, th'))
+        .map((cell) => (cell.textContent || '').replace(/\t/g, ' ').replace(/\n/g, ' ').trim())
+        .join('\t'))
+      .join('\n')
+    if (writeClipboardText(tsv)) message.success(t('tableCopied'))
+  }, [getCurrentCell, writeClipboardText, message])
 
   // 表格行/列操作：基于右键命中的单元格生成操作上下文，
   // 若存在同表矩形选区则作用于整个选中区域。
@@ -550,6 +895,7 @@ const VditorEditorInner: React.FC<Props> = ({
     table.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }))
     clearTableSelection()
     setTableCell(null)
+    setTableToolbar(null)
     try {
       const value = vditorRef.current?.getValue() || ''
       lastInternalContent.current = value
@@ -613,7 +959,63 @@ const VditorEditorInner: React.FC<Props> = ({
     commitTableChange(ctx.table)
   }, [getTableOpContext, commitTableChange])
 
+  /** Tab / Shift+Tab 在表格单元格间移动（末尾 Tab 自动补行），贴近 Excel/Typora 习惯 */
+  const moveTableCell = useCallback((cell: HTMLTableCellElement, backwards: boolean) => {
+    const table = cell.closest('table') as HTMLTableElement | null
+    const row = cell.closest('tr')
+    if (!table || !row) return
+    const rows = Array.from(table.querySelectorAll('tr'))
+    const rowIndex = rows.indexOf(row)
+    if (rowIndex < 0) return
+    const cells = Array.from(row.querySelectorAll<HTMLTableCellElement>('td, th'))
+    const cellIndex = cells.indexOf(cell)
+    let target: HTMLTableCellElement | null = null
+    let appendedRow = false
+
+    if (backwards) {
+      if (cellIndex > 0) {
+        target = cells[cellIndex - 1]
+      } else if (rowIndex > 0) {
+        const prevCells = Array.from(rows[rowIndex - 1].querySelectorAll<HTMLTableCellElement>('td, th'))
+        target = prevCells[prevCells.length - 1] || null
+      }
+    } else if (cellIndex < cells.length - 1) {
+      target = cells[cellIndex + 1]
+    } else if (rowIndex < rows.length - 1) {
+      target = rows[rowIndex + 1].querySelector('td, th') as HTMLTableCellElement | null
+    } else {
+      const template = rows[rows.length - 1]
+      if (template) {
+        const newTr = template.cloneNode(true) as HTMLTableRowElement
+        newTr.querySelectorAll('td, th').forEach((node) => { node.textContent = '' })
+        table.appendChild(newTr)
+        target = newTr.querySelector('td, th') as HTMLTableCellElement | null
+        appendedRow = true
+      }
+    }
+    if (!target) return
+
+    if (appendedRow) {
+      table.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertLineBreak' }))
+      try {
+        const value = vditorRef.current?.getValue() || ''
+        lastInternalContent.current = value
+        if (value !== lastExternalContent.current) onContentChangeRef.current(value)
+      } catch { /* ignore */ }
+    }
+
+    const selection = window.getSelection()
+    const range = document.createRange()
+    range.selectNodeContents(target)
+    range.collapse(backwards)
+    selection?.removeAllRanges()
+    selection?.addRange(range)
+    ;(target.closest('.vditor-ir') as HTMLElement | null)?.focus()
+    setTableCell(target)
+  }, [])
+
   const toolbar = useMemo(() => [
+    'undo', 'redo', '|',
     'headings', 'bold', 'italic', 'strike', '|',
     'line', 'quote', 'list', 'ordered-list', 'check', 'outdent', 'indent', '|',
     'code', 'inline-code', 'link', 'table',
@@ -624,121 +1026,239 @@ const VditorEditorInner: React.FC<Props> = ({
   const insertTextAtCursor = useCallback((text: string) => {
     const vditor = vditorRef.current
     if (!vditor) return
-
-    const activeEl = document.activeElement as HTMLElement | null
     const container = containerRef.current
+    const savedCursor = savedCursorRef.current
 
-    const irEl = container?.querySelector('.vditor-ir pre.vditor-reset') as HTMLElement | null
-    const svTextarea = container?.querySelector('.vditor-sv textarea') as HTMLTextAreaElement | null
-
-    if (svTextarea && document.activeElement === svTextarea) {
-      const start = svTextarea.selectionStart
-      const end = svTextarea.selectionEnd
-      const value = svTextarea.value
-      const newValue = value.substring(0, start) + text + value.substring(end)
-      svTextarea.value = newValue
-      svTextarea.selectionStart = svTextarea.selectionEnd = start + text.length
-      const event = new Event('input', { bubbles: true })
-      svTextarea.dispatchEvent(event)
-      lastInternalContent.current = newValue
-      onContentChangeRef.current(newValue)
-      return
+    // 恢复文件选择/异步操作前缓存的光标
+    if (savedCursor) {
+      if (savedCursor.kind === 'sv') {
+        const textarea = container?.querySelector('.vditor-sv textarea') as HTMLTextAreaElement | null
+        if (textarea) {
+          textarea.focus()
+          textarea.selectionStart = savedCursor.start
+          textarea.selectionEnd = savedCursor.end
+        }
+      } else {
+        const selection = window.getSelection()
+        selection?.removeAllRanges()
+        selection?.addRange(savedCursor.range)
+        const irEl = container?.querySelector('.vditor-ir pre.vditor-reset') as HTMLElement | null
+        irEl?.focus()
+      }
+      savedCursorRef.current = null
     }
 
-    if (irEl && container?.contains(activeEl)) {
-      const sel = window.getSelection()
-      if (sel && sel.rangeCount > 0) {
-        const range = sel.getRangeAt(0)
-        if (container.contains(range.commonAncestorContainer)) {
-          range.deleteContents()
-          const lines = text.split('\n')
-          const fragment = document.createDocumentFragment()
-          for (let i = 0; i < lines.length; i++) {
-            if (i > 0) fragment.appendChild(document.createElement('br'))
-            fragment.appendChild(document.createTextNode(lines[i]))
-          }
-          const lastNode = fragment.lastChild
-          range.insertNode(fragment)
-          if (lastNode) {
-            range.setStartAfter(lastNode)
-            range.collapse(true)
-            sel.removeAllRanges()
-            sel.addRange(range)
-          }
-
-          const getTextContent = (el: HTMLElement): string => {
-            let result = ''
-            el.childNodes.forEach((node) => {
-              if (node.nodeType === Node.TEXT_NODE) {
-                result += node.textContent
-              } else if (node.nodeType === Node.ELEMENT_NODE) {
-                const elNode = node as HTMLElement
-                const tag = elNode.tagName.toLowerCase()
-                if (tag === 'br') {
-                  result += '\n'
-                } else if (tag === 'p' || tag === 'div') {
-                  if (result && !result.endsWith('\n')) result += '\n'
-                  result += getTextContent(elNode)
-                  result += '\n'
-                } else {
-                  result += getTextContent(elNode)
-                }
-              }
-            })
-            return result
-          }
-          const newValue = getTextContent(irEl).replace(/\n$/, '')
-          lastInternalContent.current = newValue
-          onContentChangeRef.current(newValue)
-
-          const inputEvent = new InputEvent('input', { bubbles: true, inputType: 'insertText', data: text })
-          irEl.dispatchEvent(inputEvent)
-          return
-        }
+    // 无有效编辑器选区时（例如直接选择图片文件后焦点在文件框上），落到文末
+    const currentSelection = window.getSelection()
+    const hasEditorRange = !!(currentSelection && currentSelection.rangeCount > 0
+      && container?.contains(currentSelection.getRangeAt(0).commonAncestorContainer))
+    if (!hasEditorRange) {
+      const irEl = container?.querySelector('.vditor-ir pre.vditor-reset') as HTMLElement | null
+      const svTextarea = container?.querySelector('.vditor-sv textarea') as HTMLTextAreaElement | null
+      if (irEl) {
+        irEl.focus()
+        const range = document.createRange()
+        range.selectNodeContents(irEl)
+        range.collapse(false)
+        currentSelection?.removeAllRanges()
+        currentSelection?.addRange(range)
+      } else if (svTextarea) {
+        svTextarea.focus()
+        svTextarea.selectionStart = svTextarea.selectionEnd = svTextarea.value.length
       }
     }
 
     try {
-      document.execCommand('insertText', false, text)
-      const newVal = vditor.getValue()
-      if (newVal) {
-        lastInternalContent.current = newVal
-        onContentChangeRef.current(newVal)
+      // insertMD 走 Lute 渲染，表格/图片/链接/多段文本都能正确生成 IR 结构
+      vditor.insertMD(text)
+      const value = vditor.getValue()
+      lastInternalContent.current = value
+      if (value !== lastExternalContent.current) {
+        onContentChangeRef.current(value)
       }
+      return
+    } catch { /* 回退到纯文本插入 */ }
+
+    try {
+      document.execCommand('insertText', false, text)
     } catch {
-      const currentVal = vditor.getValue()
-      vditor.setValue(currentVal + text)
-      lastInternalContent.current = currentVal + text
-      onContentChangeRef.current(currentVal + text)
+      vditor.setValue((vditor.getValue() || '') + text)
+    }
+    const value = vditor.getValue()
+    lastInternalContent.current = value
+    if (value !== lastExternalContent.current) {
+      onContentChangeRef.current(value)
     }
   }, [])
 
-  // 表格选区内粘贴：将剪贴板 TSV 填充到选区起始位置（Excel 风格"贴入"）。
-  // 返回是否已处理，供 document 级 paste 拦截（拖拽选区后编辑器失焦，需全局兜底）。
-  const pasteTableSelection = useCallback((e: ClipboardEvent): boolean => {
-    const tableSel = tableSelRef.current
-    if (!tableSel) return false
-    const cbd = e.clipboardData
-    if (!cbd) return false
-    const text = cbd.getData('text/plain') || ''
-    if (!text) return false
-    const tsvRows = parseTSV(text)
-    const table = tableSel.start.closest('table')
-    if (!table) return false
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  // 文件选择框会抢走焦点，插入图片前先缓存编辑器光标，插入时恢复
+  const savedCursorRef = useRef<
+    | { kind: 'sv'; start: number; end: number }
+    | { kind: 'ir'; range: Range }
+    | null
+  >(null)
+
+  const captureEditorCursor = useCallback(() => {
+    const container = containerRef.current
+    const svTextarea = container?.querySelector('.vditor-sv textarea') as HTMLTextAreaElement | null
+    if (svTextarea && document.activeElement === svTextarea) {
+      savedCursorRef.current = { kind: 'sv', start: svTextarea.selectionStart, end: svTextarea.selectionEnd }
+      return
+    }
+    const sel = window.getSelection()
+    if (sel && sel.rangeCount > 0 && container?.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+      savedCursorRef.current = { kind: 'ir', range: sel.getRangeAt(0).cloneRange() }
+    } else {
+      savedCursorRef.current = null
+    }
+  }, [])
+
+  const handlePickImage = useCallback(() => {
+    captureEditorCursor()
+    imageInputRef.current?.click()
+  }, [captureEditorCursor])
+
+  const handleImageInputChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || [])
+    e.target.value = ''
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue
+      try {
+        const arrayBuffer = await file.arrayBuffer()
+        const relPath = await saveImage(arrayBuffer, file.name || 'pasted-image.png')
+        if (relPath) {
+          const alt = file.name.replace(/\.[^.]+$/, '') || hostT('imageAltText')
+          insertTextAtCursor(`![${alt}](${relPath})\n`)
+        }
+      } catch (err: any) {
+        message.error(err?.message || hostT('imageInsertFailed'))
+      }
+    }
+  }, [insertTextAtCursor, message])
+
+  const handleImageDragOver = useCallback((e: React.DragEvent) => {
+    if (isReadOnly) return
+    const hasImage = Array.from(e.dataTransfer.items || []).some(
+      (item) => item.kind === 'file' && item.type.startsWith('image/')
+    )
+    if (!hasImage) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    setImageDragOver(true)
+  }, [isReadOnly])
+
+  const handleImageDragLeave = useCallback((e: React.DragEvent) => {
+    const related = e.relatedTarget as Node | null
+    if (related && e.currentTarget.contains(related)) return
+    setImageDragOver(false)
+  }, [])
+
+  const handleImageDrop = useCallback(async (e: React.DragEvent) => {
+    if (isReadOnly) return
+    const files = Array.from(e.dataTransfer.files).filter((file) => file.type.startsWith('image/'))
+    if (files.length === 0) return
+    e.preventDefault()
+    e.stopPropagation()
+    setImageDragOver(false)
+    // 将光标移动到拖放位置，图片插入到用户预期的位置
+    const caretApi = document as Document & {
+      caretRangeFromPoint?: (x: number, y: number) => Range | null
+    }
+    const range = caretApi.caretRangeFromPoint?.(e.clientX, e.clientY)
+    const container = containerRef.current
+    if (range && container?.contains(range.startContainer)) {
+      const selection = window.getSelection()
+      selection?.removeAllRanges()
+      selection?.addRange(range)
+      ;(container.querySelector('.vditor-ir') as HTMLElement | null)?.focus()
+    }
+    for (const file of files) {
+      try {
+        const relPath = await saveImage(await file.arrayBuffer(), file.name || 'dropped-image.png')
+        if (relPath) {
+          const alt = file.name.replace(/\.[^.]+$/, '') || hostT('imageAltText')
+          insertTextAtCursor(`![${alt}](${relPath})\n`)
+        }
+      } catch (err: any) {
+        message.error(err?.message || hostT('imageInsertFailed'))
+      }
+    }
+  }, [isReadOnly, insertTextAtCursor, message])
+
+  const handleOpenLink = useCallback(() => {
+    captureEditorCursor()
+    setLinkText(window.getSelection()?.toString().trim() || '')
+    setLinkUrl('')
+    setLinkModalOpen(true)
+  }, [captureEditorCursor])
+
+  const handleConfirmLink = useCallback(() => {
+    const url = normalizeLinkUrl(linkUrl)
+    if (!url) {
+      message.warning(t('linkUrlRequired'))
+      return
+    }
+    const label = linkText.trim() || url
+    insertTextAtCursor(`[${label}](${url})`)
+    setLinkModalOpen(false)
+    setLinkText('')
+    setLinkUrl('')
+  }, [linkText, linkUrl, insertTextAtCursor, message])
+
+  const handleOpenTable = useCallback(() => {
+    setTableRows(3)
+    setTableCols(3)
+    setTableHeader(true)
+    setTableModalOpen(true)
+  }, [])
+
+  const handleConfirmTable = useCallback(() => {
+    insertTextAtCursor(`\n${emptyMarkdownTable(tableRows, tableCols, tableHeader)}\n`)
+    setTableModalOpen(false)
+  }, [tableRows, tableCols, tableHeader, insertTextAtCursor])
+
+  /** HTML 粘贴中的 data:image 内联图片落盘为 attachments，避免笔记体积膨胀 */
+  const persistEmbeddedImages = useCallback(async (markdown: string): Promise<string> => {
+    if (!markdown.includes('data:image/')) return markdown
+    const regex = /!\[([^\]]*)\]\((data:image\/[a-z0-9.+-]+;base64,[^)]+)\)/gi
+    const matches = Array.from(markdown.matchAll(regex))
+    let result = markdown
+    for (const match of matches) {
+      const [full, alt, dataUrl] = match
+      try {
+        const blob = await (await fetch(dataUrl)).blob()
+        const ext = (blob.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/\+.*$/, '')
+        const relPath = await saveImage(await blob.arrayBuffer(), `pasted-image.${ext}`)
+        if (relPath) result = result.replace(full, `![${alt}](${relPath})`)
+      } catch { /* 保留原 data URL */ }
+    }
+    return result
+  }, [])
+
+  /** 从指定单元格开始填充二维数据，行列不足时自动扩展（Excel 风格粘贴） */
+  const fillTableFromCell = useCallback((
+    table: HTMLTableElement,
+    startCell: HTMLTableCellElement,
+    inputRows: string[][],
+  ): HTMLTableCellElement | null => {
+    const tsvRows = normalizeTsvRows(inputRows)
+    if (tsvRows.length === 0) return null
     const rows = Array.from(table.querySelectorAll('tr'))
-    const startRow = tableSel.start.closest('tr')!
+    const startRow = startCell.closest('tr')
+    if (!startRow) return null
     const startRowIndex = rows.indexOf(startRow)
-    const startCol = tableSel.start.cellIndex
+    const startCol = startCell.cellIndex
     let endRowIdx = startRowIndex
     let endColIdx = startCol
     for (let r = 0; r < tsvRows.length; r++) {
-      // 行数不足时自动插入新行（Excel 风格"贴入"）
       let rowIndex = startRowIndex + r
       if (rowIndex >= rows.length) {
         const template = rows[rows.length - 1]
         if (!template) break
         const newTr = template.cloneNode(true) as HTMLTableRowElement
-        newTr.querySelectorAll('td, th').forEach((c) => { c.textContent = '' })
+        newTr.querySelectorAll('td, th').forEach((cell) => { cell.textContent = '' })
         table.appendChild(newTr)
         rows.push(newTr)
         rowIndex = rows.length - 1
@@ -746,7 +1266,6 @@ const VditorEditorInner: React.FC<Props> = ({
       const rowCells = Array.from(rows[rowIndex].querySelectorAll<HTMLTableCellElement>('td, th'))
       for (let c = 0; c < tsvRows[r].length; c++) {
         const colIndex = startCol + c
-        // 列数不足时自动追加单元格
         let cell = rowCells[colIndex]
         if (!cell) {
           cell = document.createElement((rows[rowIndex] as HTMLTableRowElement).cells[0]?.tagName || 'td') as HTMLTableCellElement
@@ -759,15 +1278,9 @@ const VditorEditorInner: React.FC<Props> = ({
       }
     }
     table.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertFromPaste' }))
-    // 更新选区为粘贴范围
-    const newEndRow = rows[endRowIdx]
-    const newEndCells = Array.from(newEndRow.querySelectorAll('td, th'))
-    const newEnd = newEndCells[endColIdx] as HTMLTableCellElement | undefined
-    if (newEnd) {
-      updateTableHighlight(tableSel.start, newEnd)
-      tableSelRef.current = { start: tableSel.start, end: newEnd }
-    }
-    // 同步内容到 store
+    const endRow = rows[endRowIdx]
+    const endCells = endRow ? Array.from(endRow.querySelectorAll<HTMLTableCellElement>('td, th')) : []
+    const endCell = endCells[endColIdx] || null
     try {
       const value = vditorRef.current?.getValue() || ''
       lastInternalContent.current = value
@@ -775,42 +1288,113 @@ const VditorEditorInner: React.FC<Props> = ({
         onContentChangeRef.current(value)
       }
     } catch { /* ignore */ }
+    return endCell
+  }, [])
+
+  // 表格选区内粘贴：将剪贴板 TSV 填充到选区起始位置（Excel 风格"贴入"）。
+  // 返回是否已处理，供 document 级 paste 拦截（拖拽选区后编辑器失焦，需全局兜底）。
+  const pasteTableSelection = useCallback((e: ClipboardEvent): boolean => {
+    const tableSel = tableSelRef.current
+    if (!tableSel) return false
+    const cbd = e.clipboardData
+    if (!cbd) return false
+    const text = cbd.getData('text/plain') || ''
+    if (!text) return false
+    const table = tableSel.start.closest('table')
+    if (!table) return false
+    const newEnd = fillTableFromCell(table, tableSel.start, parseTSV(text))
+    if (newEnd) {
+      updateTableHighlight(tableSel.start, newEnd)
+      tableSelRef.current = { start: tableSel.start, end: newEnd }
+    }
     return true
-  }, [updateTableHighlight])
+  }, [fillTableFromCell, updateTableHighlight])
 
   const handlePaste = useCallback((e: ClipboardEvent) => {
     if (!vditorRef.current) return
+    const container = containerRef.current
+    if (!container) return
+    const target = e.target as Node | null
+    // document 级监听：仅处理落在编辑器内的粘贴，避免劫持搜索框等其他输入
+    if (!target || !container.contains(target)) return
+
+    // 粘贴以当前光标为准，清理可能残留的文件选择缓存
+    savedCursorRef.current = null
     const cbd = e.clipboardData
     if (!cbd) return
 
-    const imageItems = Array.from(cbd.items).filter(
-      (item) => item.kind === 'file' && item.type.startsWith('image/')
-    )
-    if (imageItems.length > 0) {
+    const imageFiles = Array.from(cbd.items)
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => !!file)
+    if (imageFiles.length > 0) {
       e.preventDefault()
       e.stopPropagation()
-      for (const item of imageItems) {
-        const blob = item.getAsFile()
-        if (blob) {
-          // 保存图片到 vault/attachments，避免 data URL 导致文件体积膨胀
-          blob.arrayBuffer().then(async (arrayBuffer) => {
-            try {
-              const relPath = await saveImage(arrayBuffer, blob.name || 'pasted-image.png')
-              if (relPath) {
-                insertTextAtCursor(`![${blob.name?.replace(/\.[^.]+$/, '') || hostT('imageAltText')}](${relPath})\n`)
-              }
-            } catch (err) {
-              console.error('Save image error:', err)
+      // 串行落盘并插入，避免多张图片同时 insertMD 争抢同一光标
+      void (async () => {
+        for (const blob of imageFiles) {
+          try {
+            const relPath = await saveImage(await blob.arrayBuffer(), blob.name || 'pasted-image.png')
+            if (relPath) {
+              insertTextAtCursor(`![${blob.name?.replace(/\.[^.]+$/, '') || hostT('imageAltText')}](${relPath})\n`)
             }
-          })
+          } catch (err) {
+            console.error('Save image error:', err)
+          }
         }
-      }
+      })()
       return
     }
 
     const html = cbd.getData('text/html')
     const text = cbd.getData('text/plain')
     const rtf = cbd.getData('text/rtf')
+    const inCode = isCursorInCodeBlock()
+
+    // 1) 表格内粘贴：HTML 表格或 TSV 直接按单元格填充（Excel/Word 兼容）
+    const currentCell = getCurrentCell()
+    const currentTable = currentCell?.closest('table') as HTMLTableElement | null
+    if (currentCell && currentTable && !inCode) {
+      if (html && /<table[\s>]/i.test(html)) {
+        const rows = normalizeTsvRows(htmlTableToRows(html))
+        if (rows.length > 0) {
+          e.preventDefault()
+          e.stopPropagation()
+          fillTableFromCell(currentTable, currentCell, rows)
+          return
+        }
+      }
+      if (looksLikeTSV(text)) {
+        e.preventDefault()
+        e.stopPropagation()
+        fillTableFromCell(currentTable, currentCell, parseTSV(text))
+        return
+      }
+    }
+
+    // 2) URL 覆盖选中文本 → Markdown 链接
+    const trimmed = text.trim()
+    const isSingleUrl = !html && !/\s/.test(trimmed) && /^(https?:\/\/|mailto:)\S+$/i.test(trimmed)
+    if (isSingleUrl && !inCode) {
+      const selected = window.getSelection()?.toString().trim() || ''
+      if (selected && selected !== trimmed) {
+        e.preventDefault()
+        e.stopPropagation()
+        insertTextAtCursor(`[${selected}](${trimmed})`)
+        return
+      }
+    }
+
+    // 3) 表格外粘贴纯 TSV → 生成 Markdown 表格
+    if (!html && looksLikeTSV(text) && !inCode) {
+      const table = rowsToMarkdownTable(normalizeTsvRows(parseTSV(text)))
+      if (table) {
+        e.preventDefault()
+        e.stopPropagation()
+        insertTextAtCursor(`\n${table}\n`)
+        return
+      }
+    }
 
     const hasWordContent = html && (
       /class=(['"])(?:Mso|mso)/i.test(html) ||
@@ -827,33 +1411,35 @@ const VditorEditorInner: React.FC<Props> = ({
       e.preventDefault()
       e.stopPropagation()
 
-      let md: string
-      if (html && html.length > 0) {
-        md = htmlToMarkdown(html)
+      const md = html && html.length > 0 ? htmlToMarkdown(html) : (text || '')
+      if (!md.trim()) return
+      if (hasDataImage) {
+        // 先缓存光标：内联图片落盘为异步操作，期间焦点可能变化
+        captureEditorCursor()
+        persistEmbeddedImages(md).then((finalMd) => {
+          if (finalMd.trim()) insertTextAtCursor(finalMd)
+        })
       } else {
-        md = text || ''
-      }
-
-      if (md && md.trim()) {
         insertTextAtCursor(md)
       }
-      return
     }
-  }, [insertTextAtCursor])
+  }, [insertTextAtCursor, getCurrentCell, fillTableFromCell, isCursorInCodeBlock, captureEditorCursor, persistEmbeddedImages])
 
-  // 表格选区粘贴：拖拽选区后编辑器失焦，编辑器级 paste 监听收不到事件，
-  // 用 document 级 capture 拦截兜底；命中表格选区贴入则阻止默认行为。
+  // 统一在 document 捕获阶段处理粘贴：Vditor 自身监听注册更早，
+  // 只有提前拦截才能识别 TSV/HTML 表格/URL 等扩展格式。
   useEffect(() => {
-    if (isReadOnly || vditorMode === 'sv') return
+    if (isReadOnly) return
     const handler = (e: ClipboardEvent) => {
       if (pasteTableSelection(e)) {
         e.preventDefault()
         e.stopPropagation()
+        return
       }
+      handlePaste(e)
     }
     document.addEventListener('paste', handler, true)
     return () => document.removeEventListener('paste', handler, true)
-  }, [isReadOnly, vditorMode, pasteTableSelection])
+  }, [isReadOnly, pasteTableSelection, handlePaste])
 
   // 表格选区复制兜底：拖拽选区后若焦点未完全恢复，container 级 keydown 可能收不到，
   // 用 document 级 capture 拦截 Ctrl/Cmd+C，命中表格选区则主动写入 TSV。
@@ -909,18 +1495,18 @@ const VditorEditorInner: React.FC<Props> = ({
           multiple: false,
           base64ToLink: (base64: string) => base64,
           handler: (files: File[]) => {
-            for (const file of files) {
-              file.arrayBuffer().then(async (arrayBuffer) => {
+            void (async () => {
+              for (const file of files) {
                 try {
-                  const relPath = await saveImage(arrayBuffer, file.name || 'upload-image.png')
+                  const relPath = await saveImage(await file.arrayBuffer(), file.name || 'upload-image.png')
                   if (relPath) {
                     insertTextAtCursor(`![${file.name.replace(/\.[^.]+$/, '')}](${relPath})\n`)
                   }
                 } catch (err) {
                   console.error('Save image error:', err)
                 }
-              })
-            }
+              }
+            })()
             return null
           },
         },
@@ -945,11 +1531,6 @@ const VditorEditorInner: React.FC<Props> = ({
           triggerResize()
           resizeTimers.push(setTimeout(triggerResize, 50))
           resizeTimers.push(setTimeout(triggerResize, 150))
-
-          const editorEl = container.querySelector('.vditor-ir, .vditor-sv')
-          if (editorEl) {
-            editorEl.addEventListener('paste', handlePaste as any, true)
-          }
         },
       })
       vditorRef.current = vditor
@@ -981,10 +1562,6 @@ const VditorEditorInner: React.FC<Props> = ({
       cancelAnimationFrame(rafId2)
       resizeTimers.forEach(clearTimeout)
       container.removeEventListener('focusout', handleFocusOut)
-      const editorEl = container.querySelector('.vditor-ir, .vditor-sv')
-      if (editorEl) {
-        editorEl.removeEventListener('paste', handlePaste as any, true)
-      }
       if (vditor) {
         try { vditor.destroy() } catch { /* ignore */ }
       }
@@ -1037,6 +1614,23 @@ const VditorEditorInner: React.FC<Props> = ({
         e.stopPropagation()
         onSaveRef.current()
       }
+      // 表格内 Tab / Shift+Tab：按单元格移动，末尾自动补行
+      if (e.key === 'Tab' && vditorMode === 'ir' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const cell = getCurrentCell()
+        if (cell) {
+          e.preventDefault()
+          e.stopPropagation()
+          moveTableCell(cell, e.shiftKey)
+          return
+        }
+      }
+      // Ctrl/Cmd+K 插入链接
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && vditorMode === 'ir') {
+        e.preventDefault()
+        e.stopPropagation()
+        handleOpenLink()
+        return
+      }
       // 表格选区清空：Delete/Backspace 清空选中单元格内容（仅多格选区）
       if ((e.key === 'Delete' || e.key === 'Backspace') && vditorMode === 'ir') {
         const sel = tableSelRef.current
@@ -1070,7 +1664,7 @@ const VditorEditorInner: React.FC<Props> = ({
     const el = containerRef.current
     el?.addEventListener('keydown', handler, true)
     return () => { el?.removeEventListener('keydown', handler, true) }
-  }, [isReadOnly, vditorMode, clearTableSelection, copyTableSelectionToClipboard])
+  }, [isReadOnly, vditorMode, clearTableSelection, copyTableSelectionToClipboard, getCurrentCell, moveTableCell, handleOpenLink])
 
   // Ctrl+A 全选：限制在当前编辑/预览容器内，避免选中笔记区域外的内容
   useEffect(() => {
@@ -1181,6 +1775,15 @@ const VditorEditorInner: React.FC<Props> = ({
     vditorRef.current?.focus()
   }, [])
 
+  /** 浮动工具条 mousedown 时暂存选区，避免点击按钮导致选区丢失 */
+  const captureSelectionForCommand = useCallback(() => {
+    const selection = window.getSelection()
+    const container = containerRef.current
+    if (selection && selection.rangeCount > 0 && container?.contains(selection.getRangeAt(0).commonAncestorContainer)) {
+      savedRangeRef.current = selection.getRangeAt(0).cloneRange()
+    }
+  }, [])
+
   const triggerToolbarItem = useCallback((name: string) => {
     const container = containerRef.current
     if (!container) return
@@ -1263,6 +1866,9 @@ const VditorEditorInner: React.FC<Props> = ({
   const editorContent = (
     <div
       onContextMenu={handleContextMenu}
+      onDragOver={isReadOnly ? undefined : handleImageDragOver}
+      onDragLeave={isReadOnly ? undefined : handleImageDragLeave}
+      onDrop={isReadOnly ? undefined : handleImageDrop}
       style={{
         flex: 1,
         minHeight: 0,
@@ -1293,6 +1899,71 @@ const VditorEditorInner: React.FC<Props> = ({
           zIndex: isReadOnly ? 2 : 1,
         }}
       />
+      {tableToolbar && !isReadOnly && (
+        <div
+          className="notes-table-toolbar"
+          data-testid="notes-table-toolbar"
+          style={{ top: tableToolbar.top, left: tableToolbar.left }}
+          onMouseDown={(e) => e.preventDefault()}
+          onMouseEnter={() => { tableToolbarHoverRef.current = true }}
+          onMouseLeave={() => { tableToolbarHoverRef.current = false }}
+        >
+          <Tooltip title={t('tableRowAbove')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<InsertRowAboveOutlined />} data-testid="notes-table-row-above" onClick={() => insertRow('above')} />
+          </Tooltip>
+          <Tooltip title={t('tableRowBelow')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<InsertRowBelowOutlined />} data-testid="notes-table-row-below" onClick={() => insertRow('below')} />
+          </Tooltip>
+          <span className="notes-table-toolbar-sep" />
+          <Tooltip title={t('tableColLeft')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<InsertRowLeftOutlined />} data-testid="notes-table-col-left" onClick={() => insertColumn('left')} />
+          </Tooltip>
+          <Tooltip title={t('tableColRight')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<InsertRowRightOutlined />} data-testid="notes-table-col-right" onClick={() => insertColumn('right')} />
+          </Tooltip>
+          <span className="notes-table-toolbar-sep" />
+          <Tooltip title={t('tableDeleteRow')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" danger icon={<DeleteRowOutlined />} data-testid="notes-table-row-delete" onClick={() => deleteRow()} />
+          </Tooltip>
+          <Tooltip title={t('tableDeleteColumn')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" danger icon={<DeleteColumnOutlined />} data-testid="notes-table-col-delete" onClick={() => deleteColumn()} />
+          </Tooltip>
+          <span className="notes-table-toolbar-sep" />
+          <Tooltip title={t('tableCopy')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<CopyOutlined />} data-testid="notes-table-copy" onClick={copyWholeTable} />
+          </Tooltip>
+        </div>
+      )}
+      {selectionBubble && !isReadOnly && (
+        <div
+          className="notes-selection-toolbar"
+          data-testid="notes-selection-toolbar"
+          style={{ top: selectionBubble.top, left: selectionBubble.left }}
+          onMouseDown={(e) => { e.preventDefault(); captureSelectionForCommand() }}
+          onMouseEnter={() => { selectionBubbleHoverRef.current = true }}
+          onMouseLeave={() => { selectionBubbleHoverRef.current = false }}
+        >
+          <Tooltip title={t('ctxBold')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<BoldOutlined />} data-testid="notes-bubble-bold" onClick={() => triggerToolbarItem('bold')} />
+          </Tooltip>
+          <Tooltip title={t('ctxItalic')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<ItalicOutlined />} data-testid="notes-bubble-italic" onClick={() => triggerToolbarItem('italic')} />
+          </Tooltip>
+          <Tooltip title={t('ctxStrike')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<StrikethroughOutlined />} data-testid="notes-bubble-strike" onClick={() => triggerToolbarItem('strike')} />
+          </Tooltip>
+          <Tooltip title={t('ctxInlineCode')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<CodeOutlined />} data-testid="notes-bubble-code" onClick={() => triggerToolbarItem('inline-code')} />
+          </Tooltip>
+          <span className="notes-table-toolbar-sep" />
+          <Tooltip title={t('ctxLink')} mouseEnterDelay={0.3}>
+            <Button type="text" size="small" icon={<LinkOutlined />} data-testid="notes-bubble-link" onClick={handleOpenLink} />
+          </Tooltip>
+        </div>
+      )}
+      {imageDragOver && (
+        <div className="notes-image-drop-overlay">{t('dropImageToInsert')}</div>
+      )}
     </div>
   )
 
@@ -1301,9 +1972,96 @@ const VditorEditorInner: React.FC<Props> = ({
   }
 
   return (
-    <Dropdown menu={{ items: contextMenuItems }} trigger={['contextMenu']}>
-      {editorContent}
-    </Dropdown>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+      <EditorToolbar
+        onCommand={triggerToolbarItem}
+        onHeading={triggerHeading}
+        onInsertImage={handlePickImage}
+        onInsertLink={handleOpenLink}
+        onInsertTable={handleOpenTable}
+      />
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        data-testid="notes-image-input"
+        onChange={handleImageInputChange}
+      />
+      <Dropdown menu={{ items: contextMenuItems }} trigger={['contextMenu']}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+          {editorContent}
+        </div>
+      </Dropdown>
+
+      <Modal
+        open={linkModalOpen}
+        title={t('dialogInsertLink')}
+        okText={t('dialogConfirm')}
+        cancelText={t('common.cancel')}
+        onOk={handleConfirmLink}
+        onCancel={() => setLinkModalOpen(false)}
+        destroyOnHidden
+        width={420}
+        className="notes-dialog"
+      >
+        <div className="notes-dialog-field">
+          <label>{t('linkTextLabel')}</label>
+          <Input
+            data-testid="notes-link-text"
+            value={linkText}
+            placeholder={t('linkTextPlaceholder')}
+            onChange={(e) => setLinkText(e.target.value)}
+          />
+          <label>{t('linkUrlLabel')}</label>
+          <Input
+            data-testid="notes-link-url"
+            value={linkUrl}
+            placeholder={t('linkUrlPlaceholder')}
+            onChange={(e) => setLinkUrl(e.target.value)}
+            onPressEnter={handleConfirmLink}
+          />
+        </div>
+      </Modal>
+
+      <Modal
+        open={tableModalOpen}
+        title={t('dialogInsertTable')}
+        okText={t('dialogConfirm')}
+        cancelText={t('common.cancel')}
+        onOk={handleConfirmTable}
+        onCancel={() => setTableModalOpen(false)}
+        destroyOnHidden
+        width={380}
+        className="notes-dialog"
+      >
+        <div className="notes-dialog-row">
+          <span>{t('tableRowsLabel')}</span>
+          <InputNumber
+            data-testid="notes-table-rows"
+            min={1}
+            max={30}
+            value={tableRows}
+            onChange={(value) => setTableRows(value || 1)}
+          />
+        </div>
+        <div className="notes-dialog-row">
+          <span>{t('tableColsLabel')}</span>
+          <InputNumber
+            data-testid="notes-table-cols"
+            min={1}
+            max={12}
+            value={tableCols}
+            onChange={(value) => setTableCols(value || 1)}
+          />
+        </div>
+        <div className="notes-dialog-row">
+          <span>{t('tableHeaderLabel')}</span>
+          <Switch checked={tableHeader} onChange={setTableHeader} />
+        </div>
+      </Modal>
+    </div>
   )
 }
 

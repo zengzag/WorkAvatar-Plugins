@@ -17,9 +17,12 @@ import {
   CopyOutlined,
   SnippetsOutlined,
   LinkOutlined,
+  SortAscendingOutlined,
+  CheckOutlined,
 } from '@ant-design/icons'
-import { hostT, getPathForFile, importExternal, openInExplorer, getAbsolutePath } from '../store'
-import type { NoteNode } from '../types'
+import { hostT, getPathForFile, importExternal, openInExplorer, getAbsolutePath, useAppearance } from '../store'
+import { flattenNotes, formatBytes, formatRelativeTime, sortNoteTree } from '../utils'
+import type { NoteNode, NotesSortDirection, NotesTreeSort } from '../types'
 
 interface Props {
   tree: NoteNode[]
@@ -27,6 +30,8 @@ interface Props {
   currentRelPath: string | null
   expandedFolders: string[]
   settingsLoading: boolean
+  sort: NotesTreeSort
+  sortDir: NotesSortDirection
   onExpandedFoldersChange: (keys: string[]) => void
   onOpen: (relPath: string) => void
   onRefresh: () => void
@@ -36,6 +41,8 @@ interface Props {
   onDelete: (relPath: string) => Promise<boolean>
   onMove: (srcRelPath: string, destParentRelPath: string) => Promise<boolean>
   onCopy: (srcRelPath: string, destParentRelPath: string) => Promise<boolean>
+  onOpenSearch: (query: string) => void
+  onSortChange: (sort: NotesTreeSort, dir: NotesSortDirection) => void
 }
 
 type EditingState =
@@ -70,6 +77,7 @@ function collectFolders(nodes: NoteNode[], acc: { label: string; value: string }
 
 const TreeNodeTitle = memo(function TreeNodeTitle({
   node,
+  titleText,
   isActive,
   isExpanded,
   isEditing,
@@ -86,6 +94,7 @@ const TreeNodeTitle = memo(function TreeNodeTitle({
   onExternalDrop,
 }: {
   node: NoteNode
+  titleText: string
   isActive: boolean
   isExpanded: boolean
   isEditing: boolean
@@ -146,7 +155,7 @@ const TreeNodeTitle = memo(function TreeNodeTitle({
           borderRadius: 4,
         } : {}),
       }}
-      title={node.name}
+      title={titleText}
       onClick={(e) => onTitleClick(e, node)}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onContextMenuOpen(node, { x: e.clientX, y: e.clientY }) }}
       onDragOver={(e) => onExternalDragOver(e, node)}
@@ -173,11 +182,13 @@ const TreeNodeTitle = memo(function TreeNodeTitle({
 })
 
 const NotesTree: React.FC<Props> = ({
-  tree, loading, currentRelPath, expandedFolders, settingsLoading, onExpandedFoldersChange,
-  onOpen, onRefresh, onCreateNote, onCreateFolder, onRename, onDelete, onMove, onCopy,
+  tree, loading, currentRelPath, expandedFolders, settingsLoading, sort, sortDir,
+  onExpandedFoldersChange, onOpen, onRefresh, onCreateNote, onCreateFolder, onRename,
+  onDelete, onMove, onCopy, onOpenSearch, onSortChange,
 }) => {
   const t = hostT
   const { token } = theme.useToken()
+  const { locale } = useAppearance()
   const { modal, message } = App.useApp()
   const [filter, setFilter] = useState('')
   const [expandedKeys, setExpandedKeys] = useState<React.Key[]>([])
@@ -386,6 +397,25 @@ const NotesTree: React.FC<Props> = ({
 
   const nodeMapRef = useRef<Map<string, NoteNode>>(new Map())
 
+  const sortedTree = useMemo(() => sortNoteTree(tree, sort, sortDir), [tree, sort, sortDir])
+  const stats = useMemo(() => {
+    const files = flattenNotes(tree)
+    const folderCount = (() => {
+      let count = 0
+      const walk = (nodes: NoteNode[]) => {
+        for (const n of nodes) {
+          if (n.type === 'folder') {
+            count++
+            if (n.children) walk(n.children)
+          }
+        }
+      }
+      walk(tree)
+      return count
+    })()
+    return { fileCount: files.length, folderCount }
+  }, [tree])
+
   const treeData = useMemo(() => {
     const nodeMap = new Map<string, NoteNode>()
     const build = (list: NoteNode[], parentPath: string): ExtendedTreeDataNode[] => {
@@ -414,10 +444,10 @@ const NotesTree: React.FC<Props> = ({
       }
       return result
     }
-    const result = build(tree, '')
+    const result = build(sortedTree, '')
     nodeMapRef.current = nodeMap
     return result
-  }, [tree, lowerFilter, editing])
+  }, [sortedTree, lowerFilter, editing])
 
   // 多选状态与 active 文件分离：selectedKeys 控制背景高亮（多选），
   // currentRelPath 通过 titleRender 控制主色文字（当前打开的文件）
@@ -972,6 +1002,7 @@ const NotesTree: React.FC<Props> = ({
       return (
         <TreeNodeTitle
           node={n || { name: '', relPath: key, type: 'file' as const, mtime: 0, size: 0 }}
+          titleText=""
           isActive={false}
           isExpanded={false}
           isEditing={true}
@@ -992,9 +1023,13 @@ const NotesTree: React.FC<Props> = ({
     if (!n) return <span>{nodeData.title as any}</span>
     const isActive = key === currentRelPath
     const isExpanded = expandedKeys.includes(key)
+    const titleText = n.type === 'folder'
+      ? n.name
+      : `${n.name}\n${formatRelativeTime(n.mtime, Date.now(), locale)}${n.size ? ` · ${formatBytes(n.size)}` : ''}`
     return (
       <TreeNodeTitle
         node={n}
+        titleText={titleText}
         isActive={isActive}
         isExpanded={isExpanded}
         isEditing={false}
@@ -1011,14 +1046,28 @@ const NotesTree: React.FC<Props> = ({
         onExternalDrop={handleRowExternalDrop}
       />
     )
-  }, [editing, editingName, currentRelPath, expandedKeys, externalDragOverKey, commitEdit, cancelEdit, handleTitleClick, handleContextMenuOpen, handleRowExternalDragOver, handleRowExternalDragLeave, handleRowExternalDrop])
+  }, [editing, editingName, currentRelPath, expandedKeys, externalDragOverKey, locale, commitEdit, cancelEdit, handleTitleClick, handleContextMenuOpen, handleRowExternalDragOver, handleRowExternalDragLeave, handleRowExternalDrop])
+
+  const sortMenu: MenuProps = useMemo(() => ({
+    items: [
+      { key: 'name-asc', label: t('sortNameAsc'), icon: sort === 'name' && sortDir === 'asc' ? <CheckOutlined /> : undefined },
+      { key: 'name-desc', label: t('sortNameDesc'), icon: sort === 'name' && sortDir === 'desc' ? <CheckOutlined /> : undefined },
+      { type: 'divider' },
+      { key: 'mtime-desc', label: t('sortMtimeNew'), icon: sort === 'mtime' && sortDir === 'desc' ? <CheckOutlined /> : undefined },
+      { key: 'mtime-asc', label: t('sortMtimeOld'), icon: sort === 'mtime' && sortDir === 'asc' ? <CheckOutlined /> : undefined },
+    ],
+    onClick: ({ key }) => {
+      const [field, dir] = key.split('-') as [NotesTreeSort, NotesSortDirection]
+      onSortChange(field, dir)
+    },
+  }), [t, sort, sortDir, onSortChange])
 
   return (
     <div
       className="notes-tree"
       style={{ display: 'flex', flexDirection: 'column', height: '100%', background: token.colorBgContainer }}
     >
-      <div style={{ display: 'flex', gap: 4, padding: '6px 8px', alignItems: 'center' }}>
+      <div className="notes-tree-head">
         <Input
           size="small"
           allowClear
@@ -1026,17 +1075,26 @@ const NotesTree: React.FC<Props> = ({
           placeholder={t('searchPlaceholder')}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
-          style={{ flex: 1 }}
+          onPressEnter={() => onOpenSearch(filter)}
+          suffix={<Tooltip title={t('searchCommand')}><kbd className="notes-kbd notes-kbd-inline">Ctrl+Shift+F</kbd></Tooltip>}
         />
-        <Tooltip title={t('newNote')}>
-          <Button size="small" type="text" icon={<FileAddOutlined />} onClick={() => startCreate('', 'note')} />
-        </Tooltip>
-        <Tooltip title={t('newFolder')}>
-          <Button size="small" type="text" icon={<FolderAddOutlined />} onClick={() => startCreate('', 'folder')} />
-        </Tooltip>
-        <Tooltip title={t('common.refresh')}>
-          <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} />
-        </Tooltip>
+        <div className="notes-tree-actions">
+          <Tooltip title={t('newNote')}>
+            <Button size="small" type="text" icon={<FileAddOutlined />} onClick={() => startCreate('', 'note')} />
+          </Tooltip>
+          <Tooltip title={t('newFolder')}>
+            <Button size="small" type="text" icon={<FolderAddOutlined />} onClick={() => startCreate('', 'folder')} />
+          </Tooltip>
+          <span style={{ flex: 1 }} />
+          <Dropdown menu={sortMenu} trigger={['click']} placement="bottomRight">
+            <Tooltip title={t('sortBy')}>
+              <Button size="small" type="text" icon={<SortAscendingOutlined />} data-testid="notes-sort" />
+            </Tooltip>
+          </Dropdown>
+          <Tooltip title={t('common.refresh')}>
+            <Button size="small" type="text" icon={<ReloadOutlined />} onClick={onRefresh} loading={loading} />
+          </Tooltip>
+        </div>
       </div>
 
       <div
@@ -1119,6 +1177,14 @@ const NotesTree: React.FC<Props> = ({
             </div>
         )}
       </div>
+
+      {tree.length > 0 && (
+        <div className="notes-tree-footer">
+          <span>{t('noteCount', { count: stats.fileCount })}</span>
+          <span className="notes-tree-footer-sep">·</span>
+          <span>{t('folderCount', { count: stats.folderCount })}</span>
+        </div>
+      )}
 
       <MoveModal
         open={!!moveModal}

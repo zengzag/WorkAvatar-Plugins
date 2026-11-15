@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { shell } from 'electron'
 import { createMockContext } from '../../helpers/mock-plugin-context'
 
 // mock electron（vitest node 环境无 electron）
@@ -11,6 +12,7 @@ vi.mock('electron', () => ({
     openPath: vi.fn(async () => ''),
     showItemInFolder: vi.fn(),
     trashItem: vi.fn(async () => {}),
+    openExternal: vi.fn(async () => {}),
   },
 }))
 
@@ -32,17 +34,17 @@ describe('notes 插件 activate', () => {
     mock = createMockContext('notes')
   })
 
-  it('注册 20 个 IPC handler', async () => {
+  it('注册 21 个 IPC handler', async () => {
     const mod = await loadPlugin()
     mod.activate(mock.ctx)
     const channels = ['list-tree', 'read', 'write', 'create-note', 'create-folder',
       'rename', 'move', 'copy', 'delete', 'search',
-      'get-settings', 'set-settings', 'get-abs-path', 'open-in-explorer', 'open-vault',
-      'import-external', 'save-image', 'open-diary', 'read-external', 'write-external']
+      'get-settings', 'set-settings', 'get-abs-path', 'open-in-explorer', 'open-external',
+      'open-vault', 'import-external', 'save-image', 'open-diary', 'read-external', 'write-external']
     for (const c of channels) {
       expect(mock.ipc.handlers.has(c)).toBe(true)
     }
-    expect(mock.ipc.handlers.size).toBe(20)
+    expect(mock.ipc.handlers.size).toBe(21)
   })
 
   it('注册 save-to-note 消息快捷操作', async () => {
@@ -93,10 +95,44 @@ describe('notes 插件 IPC handler', () => {
     expect(res.length).toBeGreaterThan(0)
   })
 
+  it('list-tree 隐藏 attachments 资源目录', async () => {
+    const saveImage = mock.ipc.handlers.get('save-image')!
+    await saveImage({ buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]), fileName: 'a.png' })
+    const list = mock.ipc.handlers.get('list-tree')!
+    const res = await list() as Array<{ name: string; type: string }>
+    expect(res.some((node) => node.name === 'attachments' && node.type === 'folder')).toBe(false)
+  })
+
   it('get-settings 返回默认设置', async () => {
     const handler = mock.ipc.handlers.get('get-settings')!
     const res = await handler() as { editor_mode?: string }
     expect(res.editor_mode).toBe('edit')
+  })
+
+  it('get-settings 包含排序与字体偏好默认值', async () => {
+    const handler = mock.ipc.handlers.get('get-settings')!
+    const res = await handler() as {
+      editor_font_family?: string
+      tree_sort?: string
+      tree_sort_dir?: string
+    }
+    expect(res.editor_font_family).toBe('system')
+    expect(res.tree_sort).toBe('name')
+    expect(res.tree_sort_dir).toBe('asc')
+  })
+
+  it('set-settings 持久化排序与字体偏好', async () => {
+    const set = mock.ipc.handlers.get('set-settings')!
+    await set({ tree_sort: 'mtime', tree_sort_dir: 'desc', editor_font_family: 'serif' })
+    const get = mock.ipc.handlers.get('get-settings')!
+    const res = await get() as {
+      editor_font_family?: string
+      tree_sort?: string
+      tree_sort_dir?: string
+    }
+    expect(res.tree_sort).toBe('mtime')
+    expect(res.tree_sort_dir).toBe('desc')
+    expect(res.editor_font_family).toBe('serif')
   })
 
   it('set-settings 更新设置', async () => {
@@ -388,6 +424,34 @@ describe('notes 渲染端 migrateNoteRelPath（前缀迁移纯函数）', () => 
     expect(migrateNoteRelPath('other.md', 'foo', 'bar')).toBe('other.md')
     expect(migrateNoteRelPath(null, 'foo', 'bar')).toBeNull()
     expect(migrateNoteRelPath('foo/x.md', 'foo', 'foo')).toBe('foo/x.md')
+  })
+})
+
+describe('notes 插件外部链接打开', () => {
+  let mock: ReturnType<typeof createMockContext>
+
+  beforeEach(async () => {
+    vi.mocked(shell.openExternal).mockClear()
+    mock = createMockContext('notes')
+    const mod = await loadPlugin()
+    mod.activate(mock.ctx)
+  })
+
+  it('http/https/mailto 交给系统浏览器', async () => {
+    const handler = mock.ipc.handlers.get('open-external')!
+    const res = await handler('https://example.com/a?b=1') as { success?: boolean; error?: string }
+    expect(res.error).toBeUndefined()
+    expect(shell.openExternal).toHaveBeenCalledWith('https://example.com/a?b=1')
+    await handler('mailto:a@b.com')
+    expect(shell.openExternal).toHaveBeenCalledWith('mailto:a@b.com')
+  })
+
+  it('拒绝非 http(s)/mailto 协议与空值', async () => {
+    const handler = mock.ipc.handlers.get('open-external')!
+    expect((await handler('file:///C:/secret.txt') as { error?: string }).error).toBeTruthy()
+    expect((await handler('javascript:alert(1)') as { error?: string }).error).toBeTruthy()
+    expect((await handler('') as { error?: string }).error).toBeTruthy()
+    expect(shell.openExternal).not.toHaveBeenCalled()
   })
 })
 

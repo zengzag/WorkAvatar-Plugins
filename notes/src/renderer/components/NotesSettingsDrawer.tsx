@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useRef } from 'react'
 import {
   Drawer, Tabs, Card, Divider, theme,
-  InputNumber, Switch, Button, Input, Modal, Tree,
+  InputNumber, Switch, Button, Input, Modal, Tree, Select,
 } from 'antd'
 import type { TreeDataNode } from 'antd'
 import {
@@ -9,7 +9,7 @@ import {
 } from '@ant-design/icons'
 import { hostT } from '../store'
 import SettingsItem from './SettingsItem'
-import type { NotesSettings, NoteNode } from '../types'
+import type { NotesSettings, NoteNode, NotesEditorFont } from '../types'
 
 interface NotesSettingsDrawerProps {
   open: boolean
@@ -115,6 +115,7 @@ const NotesSettingsDrawer: React.FC<NotesSettingsDrawerProps> = ({
   const [editorMaxWidth, setEditorMaxWidth] = useState<number>(settings.editor_max_width ?? 820)
   const [editorFontSize, setEditorFontSize] = useState<number>(settings.editor_font_size ?? 15)
   const [editorLineHeight, setEditorLineHeight] = useState<number>(settings.editor_line_height ?? 1.7)
+  const [editorFontFamily, setEditorFontFamily] = useState<NotesEditorFont>(settings.editor_font_family ?? 'system')
   const [sidebarWidth, setSidebarWidth] = useState<number>(settings.sidebar_width ?? 260)
   const [outlineWidth, setOutlineWidth] = useState<number>(settings.outline_width ?? 260)
   const [diaryEnabled, setDiaryEnabled] = useState<boolean>(settings.diary_enabled ?? false)
@@ -128,6 +129,7 @@ const NotesSettingsDrawer: React.FC<NotesSettingsDrawerProps> = ({
       setEditorMaxWidth(settings.editor_max_width ?? 820)
       setEditorFontSize(settings.editor_font_size ?? 15)
       setEditorLineHeight(settings.editor_line_height ?? 1.7)
+      setEditorFontFamily(settings.editor_font_family ?? 'system')
       setSidebarWidth(settings.sidebar_width ?? 260)
       setOutlineWidth(settings.outline_width ?? 260)
       setDiaryEnabled(settings.diary_enabled ?? false)
@@ -148,6 +150,7 @@ const NotesSettingsDrawer: React.FC<NotesSettingsDrawerProps> = ({
         editor_max_width: Number(editorMaxWidth) || 0,
         editor_font_size: Number(editorFontSize) || 15,
         editor_line_height: Number(editorLineHeight) || 1.7,
+        editor_font_family: editorFontFamily,
         sidebar_width: Number(sidebarWidth) || 260,
         outline_width: Number(outlineWidth) || 260,
         diary_enabled: !!diaryEnabled,
@@ -156,7 +159,7 @@ const NotesSettingsDrawer: React.FC<NotesSettingsDrawerProps> = ({
     }, 500)
     return () => clearTimeout(timer)
   }, [
-    open, editorMaxWidth, editorFontSize, editorLineHeight,
+    open, editorMaxWidth, editorFontSize, editorLineHeight, editorFontFamily,
     sidebarWidth, outlineWidth, diaryEnabled, diaryRoot, onSave,
   ])
 
@@ -203,6 +206,24 @@ const NotesSettingsDrawer: React.FC<NotesSettingsDrawerProps> = ({
                 value={editorLineHeight}
                 onChange={(v) => setEditorLineHeight(v || 1.7)}
                 style={{ width: 120 }}
+              />
+            }
+          />
+          <Divider style={{ margin: '4px 0' }} />
+          <SettingsItem
+            title={t('settingsEditorFontFamily')}
+            description={t('settingsEditorFontFamilyTip')}
+            extra={
+              <Select
+                size="small"
+                value={editorFontFamily}
+                onChange={(v) => setEditorFontFamily(v as NotesEditorFont)}
+                style={{ width: 150 }}
+                options={[
+                  { value: 'system', label: t('fontSystem') },
+                  { value: 'serif', label: t('fontSerif') },
+                  { value: 'mono', label: t('fontMono') },
+                ]}
               />
             }
           />

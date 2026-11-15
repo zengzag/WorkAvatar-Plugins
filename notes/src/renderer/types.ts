@@ -31,6 +31,10 @@ export interface NoteSearchHit {
   snippets: NoteSearchSnippet[]
 }
 
+export type NotesTreeSort = 'name' | 'mtime'
+export type NotesSortDirection = 'asc' | 'desc'
+export type NotesEditorFont = 'system' | 'serif' | 'mono'
+
 export interface NotesSettings {
   editor_mode: 'edit' | 'split' | 'preview'
   last_opened: string | null
@@ -43,6 +47,9 @@ export interface NotesSettings {
   editor_max_width: number
   editor_font_size: number
   editor_line_height: number
+  editor_font_family: NotesEditorFont
+  tree_sort: NotesTreeSort
+  tree_sort_dir: NotesSortDirection
   expanded_folders: string[]
   diary_enabled: boolean
   diary_root: string
@@ -60,6 +67,9 @@ export const DEFAULT_NOTES_SETTINGS: NotesSettings = {
   editor_max_width: 820,
   editor_font_size: 15,
   editor_line_height: 1.7,
+  editor_font_family: 'system',
+  tree_sort: 'name',
+  tree_sort_dir: 'asc',
   expanded_folders: [],
   diary_enabled: false,
   diary_root: 'diary',

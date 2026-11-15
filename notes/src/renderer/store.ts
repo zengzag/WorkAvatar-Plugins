@@ -28,6 +28,10 @@ let hostI18n: ((key: string, options?: Record<string, unknown>) => string) | nul
 let subscribeExternalFilesCapability: ((cb: (absPath: string) => void) => () => void) | null = null
 /** 宿主能力：注册关闭守卫（tab 独立窗口未保存内容确认） */
 let registerCloseGuardCapability: ((check: () => boolean) => () => void) | null = null
+/** 宿主能力：文件选择对话框（导入 Markdown 等） */
+let showOpenDialogCapability: ((options?: { filters?: Array<{ name: string; extensions: string[] }> }) => Promise<string[]>) | null = null
+let showSaveDialogCapability: ((options?: { defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<string>) | null = null
+let clipboardCapability: { readText(): Promise<string>; writeText(text: string): Promise<void> } | null = null
 
 export function setBridge(b: PluginBridge): void {
   bridge = b
@@ -38,9 +42,15 @@ export function setHostI18n(t: (key: string, options?: Record<string, unknown>) 
 export function setHostCapabilities(caps?: {
   subscribeExternalFiles(callback: (absPath: string) => void): () => void
   registerCloseGuard(check: () => boolean): () => void
+  showOpenDialog?(options?: { filters?: Array<{ name: string; extensions: string[] }> }): Promise<string[]>
+  showSaveDialog?(options?: { defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string>
+  clipboard?: { readText(): Promise<string>; writeText(text: string): Promise<void> }
 }): void {
   subscribeExternalFilesCapability = caps?.subscribeExternalFiles ?? null
   registerCloseGuardCapability = caps?.registerCloseGuard ?? null
+  showOpenDialogCapability = caps?.showOpenDialog ?? null
+  showSaveDialogCapability = caps?.showSaveDialog ?? null
+  clipboardCapability = caps?.clipboard ?? null
 }
 export function hostT(key: string, options?: Record<string, unknown>): string {
   if (hostI18n) return hostI18n(key, options)
@@ -68,6 +78,54 @@ export function registerCloseGuard(check: () => boolean): () => void {
 export function getPathForFile(file: File): string {
   const p = (file as File & { path?: string }).path
   return typeof p === 'string' ? p : ''
+}
+
+/** 选择本地 Markdown 文件（导入用）；能力未注入时返回空数组 */
+export async function pickMarkdownFiles(): Promise<string[]> {
+  if (!showOpenDialogCapability) return []
+  try {
+    return await showOpenDialogCapability({ filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }] })
+  } catch {
+    return []
+  }
+}
+
+/** 选择导出保存路径；能力未注入时返回空串 */
+export async function pickSavePath(options?: { defaultPath?: string; filters?: Array<{ name: string; extensions: string[] }> }): Promise<string> {
+  if (!showSaveDialogCapability) return ''
+  try {
+    return await showSaveDialogCapability(options)
+  } catch {
+    return ''
+  }
+}
+
+/** 写入剪贴板（优先宿主能力，回退 navigator.clipboard） */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (clipboardCapability) {
+      await clipboardCapability.writeText(text)
+      return true
+    }
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 通过浏览器下载链路保存文本文件（Electron 交由系统保存/下载流程处理） */
+export function downloadTextFile(fileName: string, content: string, mime = 'text/plain;charset=utf-8'): void {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = fileName
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  setTimeout(() => URL.revokeObjectURL(url), 2000)
 }
 
 // ====== DOM 主题 / 语言 ======
@@ -458,6 +516,14 @@ export async function deleteNote(relPath: string): Promise<boolean> {
   return true
 }
 
+export async function searchNotes(query: string, maxResults = 100): Promise<NoteSearchHit[]> {
+  const res = await invoke<NoteSearchHit[] | { error: string }>('search', { query, maxResults })
+  if (res && typeof res === 'object' && 'error' in (res as any)) {
+    throw new Error((res as any).error)
+  }
+  return (res as NoteSearchHit[]) || []
+}
+
 export async function importExternal(srcAbsPath: string, destParentRelPath: string): Promise<boolean> {
   const res = await invoke<{ relPath: string } | { error: string }>('import-external', { srcAbsPath, destParentRelPath })
   if (res && typeof res === 'object' && 'error' in (res as any)) {
@@ -476,6 +542,14 @@ export async function getAbsolutePath(relPath: string): Promise<string> {
 
 export async function openInExplorer(relPath: string): Promise<void> {
   const res = await invoke<{ success: boolean } | { error: string }>('open-in-explorer', relPath)
+  if (res && typeof res === 'object' && 'error' in (res as any)) {
+    throw new Error((res as any).error)
+  }
+}
+
+/** 用系统默认浏览器打开外部链接（http/https/mailto） */
+export async function openExternal(url: string): Promise<void> {
+  const res = await invoke<{ success: boolean } | { error: string }>('open-external', url)
   if (res && typeof res === 'object' && 'error' in (res as any)) {
     throw new Error((res as any).error)
   }

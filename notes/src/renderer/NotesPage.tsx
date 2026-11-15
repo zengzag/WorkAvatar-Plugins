@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
-import { Button, Segmented, Tooltip, Empty, Spin, theme, App } from 'antd'
+import { Button, Segmented, Tooltip, Spin, theme, App, Dropdown } from 'antd'
+import type { MenuProps } from 'antd'
 import {
   PlusOutlined,
   EditOutlined,
@@ -13,19 +14,48 @@ import {
   SettingOutlined,
   CloseOutlined,
   ScheduleOutlined,
+  SearchOutlined,
+  FileAddOutlined,
+  FullscreenOutlined,
+  FullscreenExitOutlined,
+  MoreOutlined,
+  ExportOutlined,
+  CopyOutlined,
+  FileTextOutlined,
+  ImportOutlined,
+  FolderOutlined,
 } from '@ant-design/icons'
 import { useNotes } from './useNotes'
-import { useNotesStore, hostT, openVault, openDiary, getPathForFile, subscribeExternalFiles, registerCloseGuard } from './store'
+import {
+  useNotesStore,
+  hostT,
+  openVault,
+  openDiary,
+  getPathForFile,
+  subscribeExternalFiles,
+  registerCloseGuard,
+  openInExplorer,
+  copyText,
+} from './store'
 import NotesTree from './components/NotesTree'
 import VditorEditor from './components/VditorEditor'
-import NoteOutline from './components/NoteOutline'
+import NoteOutline, { parseOutline } from './components/NoteOutline'
 import NotesSettingsDrawer from './components/NotesSettingsDrawer'
-import type { NoteEditorMode } from './types'
+import SearchPalette from './components/SearchPalette'
+import type { SearchPaletteMode } from './components/SearchPalette'
+import { breadcrumbSegments, countWords, readingMinutes } from './utils'
+import type { NoteEditorMode, NotesEditorFont } from './types'
 
 const SIDEBAR_MIN = 180
 const SIDEBAR_MAX = 480
 const OUTLINE_MIN = 160
 const OUTLINE_MAX = 480
+
+const EDITOR_FONT_FAMILIES: Record<NotesEditorFont, string> = {
+  system: 'inherit',
+  serif: 'Georgia, "Times New Roman", "Songti SC", "SimSun", serif',
+  mono: '"JetBrains Mono", "Cascadia Code", Consolas, "Courier New", monospace',
+}
 
 const SidebarResizer: React.FC<{ onResize: (deltaX: number) => void; onResizeEnd?: () => void }> = ({ onResize, onResizeEnd }) => {
   const { token } = theme.useToken()
@@ -61,17 +91,9 @@ const SidebarResizer: React.FC<{ onResize: (deltaX: number) => void; onResizeEnd
 
   return (
     <div
+      className="notes-resizer"
       onMouseDown={onDown}
-      style={{
-        width: 4,
-        cursor: 'col-resize',
-        flexShrink: 0,
-        alignSelf: 'stretch',
-        background: 'transparent',
-        borderLeft: `1px solid ${token.colorBorderSecondary}`,
-        transition: 'background 0.15s',
-        zIndex: 5,
-      }}
+      style={{ borderLeft: `1px solid ${token.colorBorderSecondary}` }}
       onMouseEnter={(e) => { e.currentTarget.style.background = token.colorPrimaryBorder }}
       onMouseLeave={(e) => { e.currentTarget.style.background = 'transparent' }}
     />
@@ -89,6 +111,13 @@ const NotesPage: React.FC = () => {
   const [outlineWidth, setOutlineWidth] = useState<number>(notes.settings.outline_width || 260)
   const [selectedCount, setSelectedCount] = useState(0)
   const [externalDragOver, setExternalDragOver] = useState(false)
+  const [palette, setPalette] = useState<{ open: boolean; mode: SearchPaletteMode; query: string }>({
+    open: false, mode: 'files', query: '',
+  })
+
+  const openPalette = useCallback((mode: SearchPaletteMode, query = '') => {
+    setPalette({ open: true, mode, query })
+  }, [])
 
   useEffect(() => {
     notes.init()
@@ -116,6 +145,27 @@ const NotesPage: React.FC = () => {
   useEffect(() => {
     if (notes.settings.outline_width) setOutlineWidth(notes.settings.outline_width)
   }, [notes.settings.outline_width])
+
+  // 全局快捷键：Ctrl/Cmd+P 快速打开；Ctrl/Cmd+Shift+F 全文搜索；Ctrl/Cmd+W 关闭当前标签
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return
+      const key = e.key.toLowerCase()
+      if (!e.shiftKey && key === 'p') {
+        e.preventDefault()
+        openPalette('files')
+      } else if (e.shiftKey && key === 'f') {
+        e.preventDefault()
+        const selected = window.getSelection()?.toString().trim() || ''
+        openPalette('content', selected)
+      } else if (!e.shiftKey && key === 'w' && !palette.open) {
+        e.preventDefault()
+        if (notes.activeTabId) notes.closeTab(notes.activeTabId)
+      }
+    }
+    window.addEventListener('keydown', handler, true)
+    return () => window.removeEventListener('keydown', handler, true)
+  }, [notes, openPalette, palette.open])
 
   const handleExpandedFoldersChange = useCallback((keys: string[]) => {
     notes.updateSettings({ expanded_folders: keys })
@@ -167,16 +217,13 @@ const NotesPage: React.FC = () => {
     notes.updateSettings({ outline_collapsed: !notes.settings.outline_collapsed })
   }, [notes.settings.outline_collapsed, notes])
 
+  const handleToggleFocus = useCallback(() => {
+    const entering = !(notes.settings.sidebar_collapsed && notes.settings.outline_collapsed)
+    notes.updateSettings({ sidebar_collapsed: entering, outline_collapsed: entering })
+  }, [notes])
+
   const handleJumpToText = useCallback((text: string) => {
     notes.setLocateText(text)
-  }, [notes])
-
-  const handleCloseTab = useCallback(async (tabId: string) => {
-    await notes.closeTab(tabId)
-  }, [notes])
-
-  const handleNewTab = useCallback(async () => {
-    await notes.newTab()
   }, [notes])
 
   const handleSidebarResize = useCallback((deltaX: number) => {
@@ -198,11 +245,13 @@ const NotesPage: React.FC = () => {
   const editorMaxWidth = notes.settings.editor_max_width ?? 820
   const editorFontSize = notes.settings.editor_font_size ?? 15
   const editorLineHeight = notes.settings.editor_line_height ?? 1.7
+  const editorFontFamily = EDITOR_FONT_FAMILIES[notes.settings.editor_font_family || 'system']
   const editorContainerStyle = useMemo(() => ({
     '--notes-editor-max-width': editorMaxWidth > 0 ? `${editorMaxWidth}px` : '100%',
     '--notes-editor-font-size': `${editorFontSize}px`,
     '--notes-editor-line-height': String(editorLineHeight),
-  } as React.CSSProperties), [editorMaxWidth, editorFontSize, editorLineHeight])
+    '--notes-editor-font-family': editorFontFamily,
+  } as React.CSSProperties), [editorMaxWidth, editorFontSize, editorLineHeight, editorFontFamily])
 
   const sidebarCollapsed = notes.settings.sidebar_collapsed
   const outlineCollapsed = notes.settings.outline_collapsed
@@ -253,30 +302,27 @@ const NotesPage: React.FC = () => {
     }
   }, [notes])
 
-  const wordCount = useMemo(() => {
-    if (!notes.currentContent) return 0
-    const cjk = (notes.currentContent.match(/[\u4e00-\u9fa5\u3040-\u30ff]/g) || []).length
-    const en = (notes.currentContent.replace(/[\u4e00-\u9fa5\u3040-\u30ff]/g, ' ').match(/\b\w+\b/g) || []).length
-    return cjk + en
-  }, [notes.currentContent])
+  const wordCount = useMemo(() => countWords(notes.currentContent), [notes.currentContent])
+  const minutes = useMemo(() => readingMinutes(wordCount), [wordCount])
+  const outlineCount = useMemo(() => parseOutline(notes.currentContent).length, [notes.currentContent])
 
   const saveStatusNode = useMemo(() => {
     switch (notes.saveStatus) {
       case 'saving':
         return (
-          <span style={{ color: token.colorTextTertiary, fontSize: 12 }}>
+          <span className="notes-status-item" style={{ color: token.colorTextTertiary }}>
             <LoadingOutlined style={{ marginRight: 4 }} />{t('saving')}
           </span>
         )
       case 'dirty':
         return (
-          <span style={{ color: token.colorWarning, fontSize: 12 }}>
+          <span className="notes-status-item" style={{ color: token.colorWarning }}>
             {t('unsaved')}
           </span>
         )
       default:
         return (
-          <span style={{ color: token.colorTextTertiary, fontSize: 12 }}>
+          <span className="notes-status-item" style={{ color: token.colorTextTertiary }}>
             <CheckOutlined style={{ marginRight: 4, color: token.colorSuccess }} />{t('saved')}
           </span>
         )
@@ -285,128 +331,175 @@ const NotesPage: React.FC = () => {
 
   const hasOpenFile = !!notes.currentRelPath || !!notes.currentExternalAbsPath
   const emptyEditor = notes.tabs.length === 0 || !hasOpenFile
+  const focusMode = sidebarCollapsed && outlineCollapsed
+  const pathSegments = useMemo(() => {
+    if (notes.currentExternalAbsPath) return breadcrumbSegments(notes.currentExternalAbsPath)
+    return notes.currentRelPath ? breadcrumbSegments(notes.currentRelPath) : []
+  }, [notes.currentRelPath, notes.currentExternalAbsPath])
+
+  const handleExportHtml = useCallback(async () => {
+    const ok = await notes.exportCurrentAsHtml()
+    if (ok) message.success(t('exportSuccess'))
+  }, [notes, message, t])
+
+  const handleCopyContent = useCallback(async () => {
+    const ok = await copyText(notes.currentContent)
+    if (ok) message.success(t('contentCopied'))
+    else message.error(t('copyFailed'))
+  }, [notes.currentContent, message, t])
+
+  const handleOpenCurrentInExplorer = useCallback(async () => {
+    if (!notes.currentRelPath) return
+    try {
+      await openInExplorer(notes.currentRelPath)
+    } catch (err: any) {
+      message.error(err?.message || t('openFailed'))
+    }
+  }, [notes.currentRelPath, message, t])
+
+  const moreMenuItems: MenuProps['items'] = useMemo(() => [
+    { key: 'export', icon: <ExportOutlined />, label: t('exportHtml'), disabled: !hasOpenFile, onClick: handleExportHtml },
+    { key: 'copy', icon: <CopyOutlined />, label: t('copyContent'), disabled: !hasOpenFile, onClick: handleCopyContent },
+    { type: 'divider' },
+    {
+      key: 'explorer',
+      icon: <FolderOpenOutlined />,
+      label: t('openInExplorer'),
+      disabled: !notes.currentRelPath,
+      onClick: handleOpenCurrentInExplorer,
+    },
+  ], [t, hasOpenFile, handleExportHtml, handleCopyContent, notes.currentRelPath, handleOpenCurrentInExplorer])
+
+  const getTabMenu = useCallback((tabId: string): MenuProps => ({
+    items: [
+      { key: 'close', label: t('closeTab'), onClick: () => notes.closeTab(tabId) },
+      {
+        key: 'close-others',
+        label: t('closeOthers'),
+        onClick: () => notes.closeManyTabs(notes.tabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id)),
+      },
+      { key: 'close-all', label: t('closeAll'), onClick: () => notes.closeManyTabs(notes.tabs.map((tab) => tab.id)) },
+    ],
+  }), [t, notes])
+
+  const handlePaletteOpenNote = useCallback(async (relPath: string, locate?: string) => {
+    setPalette((prev) => ({ ...prev, open: false }))
+    await notes.openNote(relPath, undefined, locate)
+  }, [notes])
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', background: 'var(--wa-bg)' }}>
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '6px 10px',
-          borderBottom: '1px solid var(--wa-line-2)',
-          background: 'var(--wa-panel)',
-          flexShrink: 0,
-        }}
-      >
-        <Tooltip title={sidebarCollapsed ? t('showSidebar') : t('hideSidebar')}>
-          <Button
-            type="text"
-            size="small"
-            icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={handleToggleSidebar}
-          />
-        </Tooltip>
-
-        <Tooltip title={t('openVault')}>
-          <Button type="text" size="small" icon={<FolderOpenOutlined />} onClick={handleOpenVault} />
-        </Tooltip>
-
-        {notes.settings.diary_enabled && (
-          <Tooltip title={t('openDiary')}>
-            <Button type="text" size="small" icon={<ScheduleOutlined />} onClick={handleOpenDiary} />
+    <div className="notes-page">
+      <div className="notes-topbar">
+        <div className="notes-topbar-side">
+          <Tooltip title={sidebarCollapsed ? t('showSidebar') : t('hideSidebar')}>
+            <Button
+              type="text"
+              size="small"
+              icon={sidebarCollapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={handleToggleSidebar}
+            />
           </Tooltip>
-        )}
+          <div className="notes-brand">
+            <FileTextOutlined className="notes-brand-icon" />
+            <span>{t('navLabel')}</span>
+          </div>
+          <span className="notes-topbar-divider" style={{ background: token.colorBorderSecondary }} />
+          <Tooltip title={t('openVault')}>
+            <Button type="text" size="small" icon={<FolderOpenOutlined />} onClick={handleOpenVault} />
+          </Tooltip>
+          {notes.settings.diary_enabled && (
+            <Tooltip title={t('openDiary')}>
+              <Button type="text" size="small" icon={<ScheduleOutlined />} onClick={handleOpenDiary} />
+            </Tooltip>
+          )}
+          <Tooltip title={t('importMarkdown')}>
+            <Button
+              type="text"
+              size="small"
+              icon={<ImportOutlined />}
+              onClick={() => notes.importFiles('')}
+            />
+          </Tooltip>
+        </div>
 
-        <div style={{ flex: 1 }} />
+        <div className="notes-topbar-center">
+          <Segmented
+            size="small"
+            value={editorMode}
+            onChange={(v) => handleModeChange(v as NoteEditorMode)}
+            options={[
+              { value: 'edit', icon: <EditOutlined />, label: t('modeLive') },
+              { value: 'split', icon: <ColumnHeightOutlined />, label: t('modeSplit') },
+              { value: 'preview', icon: <EyeOutlined />, label: t('modeRead') },
+            ]}
+          />
+        </div>
 
-        <Segmented
-          size="small"
-          value={editorMode}
-          onChange={(v) => handleModeChange(v as NoteEditorMode)}
-          options={[
-            { value: 'edit', icon: <EditOutlined />, label: t('modeLive') },
-            { value: 'split', icon: <ColumnHeightOutlined />, label: t('modeSplit') },
-            { value: 'preview', icon: <EyeOutlined />, label: t('modeRead') },
-          ]}
-        />
-
-        <div style={{ flex: 1 }} />
-
-        <Tooltip title={t('settings')}>
-          <Button type="text" size="small" icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
-        </Tooltip>
+        <div className="notes-topbar-side notes-topbar-right">
+          <Tooltip title={focusMode ? t('exitFocusMode') : t('enterFocusMode')}>
+            <Button
+              type="text"
+              size="small"
+              icon={focusMode ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+              onClick={handleToggleFocus}
+            />
+          </Tooltip>
+          <Tooltip title={t('searchCommand')}>
+            <Button
+              type="text"
+              size="small"
+              icon={<SearchOutlined />}
+              data-testid="notes-open-search"
+              onClick={() => openPalette('content')}
+            />
+          </Tooltip>
+          <Dropdown menu={{ items: moreMenuItems }} trigger={['click']} placement="bottomRight">
+            <Button type="text" size="small" icon={<MoreOutlined />} data-testid="notes-more-actions" />
+          </Dropdown>
+          <Tooltip title={t('settings')}>
+            <Button type="text" size="small" icon={<SettingOutlined />} onClick={() => setSettingsOpen(true)} />
+          </Tooltip>
+        </div>
       </div>
 
-      <div style={{ flex: 1, display: 'flex', minHeight: 0, position: 'relative' }}>
+      <div className="notes-main">
         {!sidebarCollapsed && (
           <>
-            <div
-              style={{
-                width: sidebarWidth,
-                minWidth: 0,
-                borderRight: '1px solid var(--wa-line-2)',
-                display: 'flex',
-                flexDirection: 'column',
-                minHeight: 0,
-                flexShrink: 0,
-                overflow: 'hidden',
-                background: 'var(--wa-panel)',
-              }}
-            >
-              <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
-                {notes.treeLoading && notes.tree.length === 0 ? (
-                  <div style={{ padding: 24, textAlign: 'center' }}>
-                    <Spin size="small" />
-                  </div>
-                ) : (
-                  <NotesTree
-                    tree={notes.tree}
-                    loading={notes.treeLoading}
-                    currentRelPath={notes.currentRelPath}
-                    expandedFolders={notes.settings.expanded_folders || []}
-                    settingsLoading={notes.settingsLoading}
-                    onExpandedFoldersChange={handleExpandedFoldersChange}
-                    onOpen={(relPath) => notes.openNote(relPath)}
-                    onRefresh={notes.refreshTree}
-                    onCreateNote={notes.createNote}
-                    onCreateFolder={notes.createFolder}
-                    onRename={notes.renameItem}
-                    onDelete={notes.deleteItem}
-                    onMove={notes.moveItem}
-                    onCopy={notes.copyItem}
-                  />
-                )}
-              </div>
+            <div className="notes-sidebar" style={{ width: sidebarWidth, background: 'var(--wa-panel)' }}>
+              {notes.treeLoading && notes.tree.length === 0 ? (
+                <div style={{ padding: 24, textAlign: 'center' }}>
+                  <Spin size="small" />
+                </div>
+              ) : (
+                <NotesTree
+                  tree={notes.tree}
+                  loading={notes.treeLoading}
+                  currentRelPath={notes.currentRelPath}
+                  expandedFolders={notes.settings.expanded_folders || []}
+                  settingsLoading={notes.settingsLoading}
+                  sort={notes.settings.tree_sort}
+                  sortDir={notes.settings.tree_sort_dir}
+                  onExpandedFoldersChange={handleExpandedFoldersChange}
+                  onOpen={(relPath) => notes.openNote(relPath)}
+                  onRefresh={notes.refreshTree}
+                  onCreateNote={notes.createNote}
+                  onCreateFolder={notes.createFolder}
+                  onRename={notes.renameItem}
+                  onDelete={notes.deleteItem}
+                  onMove={notes.moveItem}
+                  onCopy={notes.copyItem}
+                  onOpenSearch={(query) => openPalette('content', query)}
+                  onSortChange={(sort, dir) => notes.updateSettings({ tree_sort: sort, tree_sort_dir: dir })}
+                />
+              )}
             </div>
             <SidebarResizer onResize={handleSidebarResize} onResizeEnd={handleSidebarResizeEnd} />
           </>
         )}
 
-        <div
-          style={{
-            flex: 1,
-            display: 'flex',
-            flexDirection: 'column',
-            minWidth: 0,
-            minHeight: 0,
-            ...editorContainerStyle,
-          }}
-        >
+        <div className="notes-editor-column" style={editorContainerStyle}>
           {notes.tabs.length > 0 && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                borderBottom: '1px solid var(--wa-line-2)',
-                background: 'var(--wa-panel-2)',
-                flexShrink: 0,
-                overflowX: 'auto',
-                overflowY: 'hidden',
-                height: 36,
-                minHeight: 36,
-              }}
-            >
+            <div className="notes-tabs">
               {notes.tabs.map((tab) => {
                 const isActive = tab.id === notes.activeTabId
                 const tabPath = tab.externalAbsPath || tab.relPath || ''
@@ -417,39 +510,25 @@ const NotesPage: React.FC = () => {
                     : t('newTab')
                 const isExternal = !!tab.externalAbsPath
                 return (
-                  <div
-                    key={tab.id}
-                    title={tabPath || t('newTab')}
-                    onClick={() => notes.switchTab(tab.id)}
-                    onAuxClick={(e) => { if (e.button === 1) handleCloseTab(tab.id) }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 5,
-                      padding: '0 10px 0 14px',
-                      height: '100%',
-                      cursor: 'pointer',
-                      borderBottom: isActive ? `2px solid ${token.colorPrimary}` : '2px solid transparent',
-                      color: isActive ? token.colorText : token.colorTextSecondary,
-                      fontWeight: isActive ? 500 : 400,
-                      fontSize: 13,
-                      whiteSpace: 'nowrap',
-                      flexShrink: 0,
-                      background: isActive ? token.colorBgContainer : 'transparent',
-                      maxWidth: 220,
-                    }}
-                  >
-                    {isExternal && (
-                      <Tooltip title={t('externalFileTab')}>
-                        <span style={{ fontSize: 10, opacity: 0.6 }}>⬡</span>
-                      </Tooltip>
-                    )}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{tabFileName}</span>
-                    <CloseOutlined
-                      style={{ fontSize: 11, opacity: 0.45, flexShrink: 0 }}
-                      onClick={(e) => { e.stopPropagation(); handleCloseTab(tab.id) }}
-                    />
-                  </div>
+                  <Dropdown key={tab.id} menu={getTabMenu(tab.id)} trigger={['contextMenu']}>
+                    <div
+                      className={`notes-tab${isActive ? ' is-active' : ''}`}
+                      title={tabPath || t('newTab')}
+                      data-testid="notes-tab"
+                      onClick={() => notes.switchTab(tab.id)}
+                      onAuxClick={(e) => { if (e.button === 1) notes.closeTab(tab.id) }}
+                    >
+                      {isExternal
+                        ? <Tooltip title={t('externalFileTab')}><span className="notes-tab-external">⬡</span></Tooltip>
+                        : <FileTextOutlined className="notes-tab-icon" />}
+                      <span className="notes-tab-name">{tabFileName}</span>
+                      {tab.saveStatus === 'dirty' && <span className="notes-tab-dot" title={t('tabUnsavedIndicator')} />}
+                      <CloseOutlined
+                        className="notes-tab-close"
+                        onClick={(e) => { e.stopPropagation(); notes.closeTab(tab.id) }}
+                      />
+                    </div>
+                  </Dropdown>
                 )
               })}
               <Tooltip title={t('newTab')}>
@@ -457,115 +536,82 @@ const NotesPage: React.FC = () => {
                   type="text"
                   size="small"
                   icon={<PlusOutlined />}
-                  onClick={handleNewTab}
-                  style={{ marginLeft: 4, flexShrink: 0 }}
+                  onClick={notes.newTab}
+                  className="notes-tab-add"
                 />
               </Tooltip>
             </div>
           )}
 
-          {notes.tabs.map((tab) => {
-            const isActive = tab.id === notes.activeTabId
-            const isEditable = !!tab.relPath || !!tab.externalAbsPath
-            return (
-              <div
-                key={tab.id}
-                onDragOver={isActive ? handleEditorDragOver : undefined}
-                onDragLeave={isActive ? handleEditorDragLeave : undefined}
-                onDrop={isActive ? handleEditorDrop : undefined}
-                style={{
-                  display: isActive ? 'flex' : 'none',
-                  flex: 1,
-                  flexDirection: 'column',
-                  minHeight: 0,
-                  position: 'relative',
-                }}
-              >
-                {isEditable ? (
-                  <VditorEditor
-                    tabId={tab.id}
-                    content={tab.content}
-                    mode={editorMode}
-                    saveStatus={tab.saveStatus}
-                    locateText={tab.locateText}
-                    onContentChange={(content) => notes.updateTabContent(tab.id, content)}
-                    onSave={() => notes.saveTabContent(tab.id)}
-                    onLocateHandled={() => notes.clearTabLocateText(tab.id)}
-                    onSelectionChange={isActive ? setSelectedCount : undefined}
-                  />
-                ) : (
-                  <div
-                    style={{
-                      flex: 1,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: token.colorBgLayout,
-                    }}
-                  >
-                    <Empty
-                      image={Empty.PRESENTED_IMAGE_SIMPLE}
-                      description={
-                        <span style={{ color: token.colorTextSecondary }}>
-                          {t('selectNoteToEdit')}
-                        </span>
-                      }
-                    >
-                      <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateNoteAtRoot}>
-                        {t('createNewNote')}
-                      </Button>
-                    </Empty>
-                  </div>
-                )}
-                {isActive && externalDragOver && (
-                  <div
-                    style={{
-                      position: 'absolute',
-                      inset: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      background: `${token.colorPrimaryBg}E6`,
-                      border: `2px dashed ${token.colorPrimary}`,
-                      borderRadius: 8,
-                      zIndex: 100,
-                      pointerEvents: 'none',
-                    }}
-                  >
-                    <span style={{ fontSize: 15, color: token.colorPrimary, fontWeight: 500 }}>
-                      {t('dropMdToOpen')}
-                    </span>
-                  </div>
-                )}
-              </div>
-            )
-          })}
+          <div className="notes-editor-area">
+            {notes.tabs.map((tab) => {
+              const isActive = tab.id === notes.activeTabId
+              const isEditable = !!tab.relPath || !!tab.externalAbsPath
+              return (
+                <div
+                  key={tab.id}
+                  className="notes-editor-pane"
+                  onDragOver={isActive ? handleEditorDragOver : undefined}
+                  onDragLeave={isActive ? handleEditorDragLeave : undefined}
+                  onDrop={isActive ? handleEditorDrop : undefined}
+                  style={{ display: isActive ? 'flex' : 'none' }}
+                >
+                  {isEditable ? (
+                    <VditorEditor
+                      tabId={tab.id}
+                      content={tab.content}
+                      mode={editorMode}
+                      saveStatus={tab.saveStatus}
+                      locateText={tab.locateText}
+                      relPath={tab.relPath}
+                      externalAbsPath={tab.externalAbsPath}
+                      onContentChange={(content) => notes.updateTabContent(tab.id, content)}
+                      onSave={() => notes.saveTabContent(tab.id)}
+                      onLocateHandled={() => notes.clearTabLocateText(tab.id)}
+                      onSelectionChange={isActive ? setSelectedCount : undefined}
+                      onOpenNote={(relPath) => notes.openNote(relPath)}
+                    />
+                  ) : (
+                    <div className="notes-empty">
+                      <div className="notes-empty-icon"><FileAddOutlined /></div>
+                      <div className="notes-empty-title">{t('emptyEditorTitle')}</div>
+                      <div className="notes-empty-desc">{t('emptyEditorDesc')}</div>
+                      <div className="notes-empty-actions">
+                        <Button type="primary" icon={<PlusOutlined />} onClick={handleCreateNoteAtRoot}>
+                          {t('createNewNote')}
+                        </Button>
+                        <Button icon={<ImportOutlined />} onClick={() => notes.importFiles('')}>
+                          {t('importMarkdown')}
+                        </Button>
+                      </div>
+                      <div className="notes-empty-hints">
+                        <span><kbd className="notes-kbd">Ctrl</kbd>+<kbd className="notes-kbd">P</kbd> {t('hintQuickOpen')}</span>
+                        <span><kbd className="notes-kbd">Ctrl</kbd>+<kbd className="notes-kbd">Shift</kbd>+<kbd className="notes-kbd">F</kbd> {t('hintSearch')}</span>
+                      </div>
+                    </div>
+                  )}
+                  {isActive && externalDragOver && (
+                    <div className="notes-drop-overlay">{t('dropMdToOpen')}</div>
+                  )}
+                </div>
+              )
+            })}
 
-          {emptyEditor && notes.tabs.length === 0 && (
-            <div
-              onDragOver={handleEditorDragOver}
-              onDragLeave={handleEditorDragLeave}
-              onDrop={handleEditorDrop}
-              style={{
-                flex: 1,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background: token.colorBgLayout,
-                position: 'relative',
-              }}
-            >
-              <Empty
-                image={Empty.PRESENTED_IMAGE_SIMPLE}
-                description={
-                  <span style={{ color: token.colorTextSecondary }}>
-                    {notes.tree.length === 0
-                      ? t('emptyVaultDesc')
-                      : t('emptyEditorDesc')}
-                  </span>
-                }
+            {emptyEditor && notes.tabs.length === 0 && (
+              <div
+                className="notes-empty notes-empty-full"
+                onDragOver={handleEditorDragOver}
+                onDragLeave={handleEditorDragLeave}
+                onDrop={handleEditorDrop}
               >
-                {notes.tree.length === 0 ? (
+                <div className="notes-empty-icon"><FileTextOutlined /></div>
+                <div className="notes-empty-title">
+                  {notes.tree.length === 0 ? t('emptyVaultTitle') : t('emptyEditorTitle')}
+                </div>
+                <div className="notes-empty-desc">
+                  {notes.tree.length === 0 ? t('emptyVaultDesc') : t('emptyEditorDesc')}
+                </div>
+                <div className="notes-empty-actions">
                   <Button
                     type="primary"
                     icon={<PlusOutlined />}
@@ -575,67 +621,38 @@ const NotesPage: React.FC = () => {
                   >
                     {t('createFirstNote')}
                   </Button>
-                ) : null}
-              </Empty>
-              {externalDragOver && (
-                <div
-                  style={{
-                    position: 'absolute',
-                    inset: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    background: `${token.colorPrimaryBg}E6`,
-                    border: `2px dashed ${token.colorPrimary}`,
-                    borderRadius: 8,
-                    zIndex: 100,
-                    pointerEvents: 'none',
-                  }}
-                >
-                  <span style={{ fontSize: 15, color: token.colorPrimary, fontWeight: 500 }}>
-                    {t('dropMdToOpen')}
-                  </span>
+                  <Button icon={<ImportOutlined />} onClick={() => notes.importFiles('')}>
+                    {t('importMarkdown')}
+                  </Button>
                 </div>
-              )}
-            </div>
-          )}
+                <div className="notes-empty-hints">
+                  <span><kbd className="notes-kbd">Ctrl</kbd>+<kbd className="notes-kbd">P</kbd> {t('hintQuickOpen')}</span>
+                  <span><kbd className="notes-kbd">Ctrl</kbd>+<kbd className="notes-kbd">Shift</kbd>+<kbd className="notes-kbd">F</kbd> {t('hintSearch')}</span>
+                </div>
+                {externalDragOver && (
+                  <div className="notes-drop-overlay">{t('dropMdToOpen')}</div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
         {!outlineCollapsed && hasOpenFile && (
           <>
             <SidebarResizer onResize={handleOutlineResize} onResizeEnd={handleOutlineResizeEnd} />
-            <div
-              style={{
-                width: outlineWidth,
-                borderLeft: `1px solid ${token.colorBorderSecondary}`,
-                display: 'flex',
-                flexDirection: 'column',
-                minHeight: 0,
-                flexShrink: 0,
-                background: token.colorBgContainer,
-              }}
-            >
-            <div
-              style={{
-                padding: '8px 12px',
-                fontSize: 12,
-                fontWeight: 500,
-                color: token.colorTextSecondary,
-                borderBottom: `1px solid ${token.colorBorderSecondary}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <span>{t('outline')}</span>
-              <Tooltip title={t('hideOutline')}>
-                <Button type="text" size="small" icon={<MenuUnfoldOutlined />} onClick={handleToggleOutline} />
-              </Tooltip>
+            <div className="notes-outline" style={{ width: outlineWidth, background: token.colorBgContainer }}>
+              <div className="notes-outline-head">
+                <span className="notes-outline-title">{t('outline')}</span>
+                {outlineCount > 0 && <span className="notes-outline-count">{outlineCount}</span>}
+                <span style={{ flex: 1 }} />
+                <Tooltip title={t('hideOutline')}>
+                  <Button type="text" size="small" icon={<MenuUnfoldOutlined />} onClick={handleToggleOutline} />
+                </Tooltip>
+              </div>
+              <div style={{ flex: 1, overflow: 'auto' }}>
+                <NoteOutline content={notes.currentContent} onJump={handleJumpToText} />
+              </div>
             </div>
-            <div style={{ flex: 1, overflow: 'auto' }}>
-              <NoteOutline content={notes.currentContent} onJump={handleJumpToText} />
-            </div>
-          </div>
           </>
         )}
 
@@ -646,47 +663,46 @@ const NotesPage: React.FC = () => {
               size="small"
               icon={<MenuFoldOutlined />}
               onClick={handleToggleOutline}
-              style={{
-                position: 'absolute',
-                right: 8,
-                top: 8,
-                color: token.colorTextTertiary,
-                zIndex: 10,
-              }}
+              className="notes-outline-toggle"
+              style={{ color: token.colorTextTertiary }}
             />
           </Tooltip>
         )}
       </div>
 
       {hasOpenFile && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 12,
-            padding: '2px 12px',
-            borderTop: `1px solid ${token.colorBorderSecondary}`,
-            background: token.colorBgContainer,
-            flexShrink: 0,
-            fontSize: 12,
-          }}
-        >
-          <Tooltip title={notes.currentExternalAbsPath || notes.currentRelPath}>
-            <span style={{ color: token.colorTextSecondary, maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {fileName}
-            </span>
+        <div className="notes-statusbar" style={{ borderTop: `1px solid ${token.colorBorderSecondary}`, background: token.colorBgContainer }}>
+          <Tooltip title={notes.currentExternalAbsPath || notes.currentRelPath || ''}>
+            <div className="notes-breadcrumb">
+              <FolderOutlined />
+              {pathSegments.map((segment, idx) => (
+                <span key={`${segment}-${idx}`} className={idx === pathSegments.length - 1 ? 'notes-crumb-current' : 'notes-crumb'}>
+                  {idx > 0 && <span className="notes-crumb-sep">/</span>}
+                  {segment}
+                </span>
+              ))}
+            </div>
           </Tooltip>
-          {saveStatusNode}
-          <span style={{ color: token.colorTextQuaternary }}>
-            {t('wordCount', { count: wordCount })}
-          </span>
-          {selectedCount > 0 && (
-            <span style={{ color: token.colorTextQuaternary }}>
-              {t('selectedCount', { count: selectedCount })}
-            </span>
-          )}
+          <div className="notes-statusbar-right">
+            {saveStatusNode}
+            <span className="notes-status-item">{t('wordCount', { count: wordCount })}</span>
+            {wordCount > 0 && <span className="notes-status-item">{t('readingTime', { minutes })}</span>}
+            {selectedCount > 0 && (
+              <span className="notes-status-item">{t('selectedCount', { count: selectedCount })}</span>
+            )}
+          </div>
         </div>
       )}
+
+      <SearchPalette
+        open={palette.open}
+        mode={palette.mode}
+        initialQuery={palette.query}
+        tree={notes.tree}
+        onModeChange={(mode) => setPalette((prev) => ({ ...prev, mode }))}
+        onClose={() => setPalette((prev) => ({ ...prev, open: false }))}
+        onOpenNote={handlePaletteOpenNote}
+      />
 
       <NotesSettingsDrawer
         open={settingsOpen}

@@ -1,9 +1,9 @@
 {
   "id": "notes",
   "name": "Notes",
-  "version": "1.1.2",
+  "version": "1.3.0",
   "engine": ">=0.2.0",
-  "description": "Markdown 笔记编辑器，支持 Vault 管理、多标签、日记、大纲、搜索",
+  "description": "Markdown 笔记编辑器，支持 Vault 管理、多标签、快速打开、全文搜索、表格编辑与 Excel/Word 粘贴",
   "author": "WorkAvatar",
   "main": "dist/main/index.cjs",
   "renderer": "dist/renderer/index.js",
@@ -12,7 +12,7 @@
             "list-tree", "read", "write", "create-note", "create-folder",
             "rename", "move", "copy", "delete", "search",
             "get-settings", "set-settings", "get-abs-path", "open-in-explorer",
-            "open-vault",
+            "open-vault", "open-external",
             "import-external", "save-image", "open-diary",
             "read-external", "write-external"
           ],
