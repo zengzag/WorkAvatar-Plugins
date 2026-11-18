@@ -224,12 +224,49 @@ interface RealtimeTranscriptPanelProps {
   taskSttMode: 'local' | 'api' | 'record'
 }
 
+interface CompletedSegmentsProps {
+  segments: TranscriptSegment[]
+  /** 末尾是否还有未定稿文本（最后一段仍需分隔线） */
+  hasPartial: boolean
+  borderColor: string
+  compact?: boolean
+}
+
+/**
+ * 已定稿字幕段落（memo 隔离）。
+ * 实时识别每 100ms 只刷新未定稿文本，段落数组通常保持不变；
+ * 若每次更新都重渲染整段列表，长录音会持续占满主线程——
+ * 宿主导航是 startTransition 低优先级更新，会被挤占到数秒后才切换。
+ */
+const CompletedSegments = React.memo(({ segments, hasPartial, borderColor, compact }: CompletedSegmentsProps) => (
+  <>
+    {segments.map((seg, idx) => (
+      <div
+        key={idx}
+        style={{
+          marginBottom: compact ? 8 : 12,
+          padding: compact ? '4px 0' : '6px 0',
+          borderBottom: idx < segments.length - 1 || hasPartial ? `1px solid ${borderColor}` : 'none',
+        }}
+      >
+        <Text type="secondary" style={{ fontSize: compact ? 11 : 12, fontFamily: 'monospace', marginRight: compact ? 6 : 8 }}>
+          {formatTimestampRange(seg.start, seg.end)}
+        </Text>
+        <Text style={{ fontSize: compact ? 14 : 15, lineHeight: compact ? 1.7 : 1.8 }}>
+          {seg.text}
+        </Text>
+      </div>
+    ))}
+  </>
+))
+CompletedSegments.displayName = 'CompletedSegments'
+
 /**
  * 实时识别字幕面板：独立订阅录音 store 的实时文本/段落/时长。
  * 每 100ms 一次的识别结果只重渲染本组件，不再让任务列表/设置/纪要等整页重渲染，
  * 避免长时间录音时占满渲染主线程导致点击导航长时间无响应。
  */
-const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = ({
+const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = React.memo(({
   isDualSource, isPaused, micPaused, systemPaused, isPreparing, realtimeError, taskSttMode,
 }) => {
   const { t } = useTranslation('voice')
@@ -259,7 +296,12 @@ const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = ({
   useEffect(() => () => { scrollCleanupRef.current?.() }, [])
 
   const realtimeText = Object.values(realtimeTextBySource).join('')
-  const realtimeSegments = Object.values(realtimeSegmentsBySource).flat().sort((a, b) => a.start - b.start)
+  // 稳定数组引用：段落不变时 CompletedSegments 的 memo 才能跳过整段列表重渲染
+  const realtimeSegments = useMemo(
+    () => Object.values(realtimeSegmentsBySource).flat().sort((a, b) => a.start - b.start),
+    [realtimeSegmentsBySource]
+  )
+  const realtimePartialText = realtimeText.slice(realtimeSegments.map(s => s.text).join('').length)
 
   useEffect(() => {
     if (!autoScrollRef.current) return
@@ -283,22 +325,7 @@ const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = ({
 
     return (
       <>
-        {segments.map((seg, idx) => (
-          <div key={idx} style={{
-            marginBottom: 8,
-            padding: '4px 0',
-            borderBottom: idx < segments.length - 1 || partialText
-              ? `1px solid ${token.colorBorderSecondary}`
-              : 'none',
-          }}>
-            <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace', marginRight: 6 }}>
-              {formatTimestampRange(seg.start, seg.end)}
-            </Text>
-            <Text style={{ fontSize: 14, lineHeight: 1.7 }}>
-              {seg.text}
-            </Text>
-          </div>
-        ))}
+        <CompletedSegments segments={segments} hasPartial={!!partialText} borderColor={token.colorBorderSecondary} compact />
         {partialText && (
           <div style={{ marginBottom: 8, padding: '4px 0' }}>
             <Text type="secondary" style={{ fontSize: 11, fontFamily: 'monospace', marginRight: 6 }}>
@@ -375,44 +402,30 @@ const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = ({
             </div>
           ) : (
             <>
-              {realtimeSegments.map((seg, idx) => (
-                <div key={idx} style={{
-                  marginBottom: 12,
-                  padding: '6px 0',
-                  borderBottom: idx < realtimeSegments.length - 1 || realtimeText.slice(realtimeSegments.map(s => s.text).join('').length)
-                    ? `1px solid ${token.colorBorderSecondary}`
-                    : 'none',
-                }}>
+              <CompletedSegments
+                segments={realtimeSegments}
+                hasPartial={!!realtimePartialText}
+                borderColor={token.colorBorderSecondary}
+              />
+              {realtimePartialText && (
+                <div style={{ marginBottom: 12, padding: '6px 0' }}>
                   <Text type="secondary" style={{ fontSize: 12, fontFamily: 'monospace', marginRight: 8 }}>
-                    {formatTimestampRange(seg.start, seg.end)}
+                    {formatTimestamp(recordDuration)}
                   </Text>
-                  <Text style={{ fontSize: 15, lineHeight: 1.8 }}>
-                    {seg.text}
+                  <Text style={{ fontSize: 15, lineHeight: 1.8, color: token.colorPrimary }}>
+                    {realtimePartialText}
+                    {!isPaused && <span style={{ opacity: 0.5, animation: 'blink 1s infinite' }}>▎</span>}
                   </Text>
                 </div>
-              ))}
-              {(() => {
-                const completedText = realtimeSegments.map(s => s.text).join('')
-                const partialText = realtimeText.slice(completedText.length)
-                return partialText ? (
-                  <div style={{ marginBottom: 12, padding: '6px 0' }}>
-                    <Text type="secondary" style={{ fontSize: 12, fontFamily: 'monospace', marginRight: 8 }}>
-                      {formatTimestamp(recordDuration)}
-                    </Text>
-                    <Text style={{ fontSize: 15, lineHeight: 1.8, color: token.colorPrimary }}>
-                      {partialText}
-                      {!isPaused && <span style={{ opacity: 0.5, animation: 'blink 1s infinite' }}>▎</span>}
-                    </Text>
-                  </div>
-                ) : null
-              })()}
+              )}
             </>
           )}
         </>
       )}
     </div>
   )
-}
+})
+RealtimeTranscriptPanel.displayName = 'RealtimeTranscriptPanel'
 
 interface KMSVoiceViewProps {
   onOpenSettings?: () => void
