@@ -1,0 +1,25 @@
+{
+  "name": "workavatar-plugin-feishu-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "飞书助手：长连接接收飞书消息并触发数字员工任务",
+  "type": "module",
+  "scripts": {
+    "build": "node ../../scripts/build-plugin.mjs feishu-bridge",
+    "build:zip": "node ../../scripts/build-plugin.mjs feishu-bridge --zip",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.76.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "antd": "^6.6.6",
+    "esbuild": "^0.28.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2"
+  }
+}

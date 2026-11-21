@@ -1,0 +1,25 @@
+{
+  "id": "feishu-bridge",
+  "name": "飞书助手",
+  "version": "0.1.0",
+  "engine": ">=0.2.0",
+  "description": "通过飞书自建应用机器人接管消息：私聊或群内 @机器人 即可触发数字员工执行任务，结果实时回到飞书会话。使用长连接，无需公网地址。",
+  "author": "WorkAvatar",
+  "main": "dist/main/index.cjs",
+  "renderer": "dist/renderer/index.js",
+  "locale": "locale",
+  "ipc": [
+    "config-get",
+    "config-save",
+    "config-clear-secret",
+    "employee-options",
+    "test-connection",
+    "status"
+  ],
+  "capabilities": [
+    { "domain": "data", "entities": ["employees", "conversations", "messages", "llmProviders", "settings"], "access": "write" },
+    { "domain": "execute", "kinds": ["agent-chat"] },
+    { "domain": "secrets" },
+    { "domain": "ui", "views": ["settings.tab"] }
+  ]
+}
