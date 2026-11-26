@@ -74,7 +74,6 @@ export function createMockContext(pluginId = 'test-plugin'): {
   const dbs = new Map<string, DatabaseSync>()
   /** KV 内存实现（storage.get/set/delete/keys 与 shared 共用，可测往返） */
   const kv = new Map<string, unknown>()
-  const secretsStore = new Map<string, string>()
   /** shared 命名空间（pluginId → key → value） */
   const sharedNamespaces = new Map<string, Map<string, unknown>>()
   /** bus responders（'pluginId:method' → handler） */
@@ -197,11 +196,6 @@ export function createMockContext(pluginId = 'test-plugin'): {
     },
     notification: {
       notify: vi.fn(() => true),
-    },
-    secrets: {
-      get: async (key: string) => secretsStore.get(key) ?? null,
-      set: async (key: string, value: string) => { secretsStore.set(key, value) },
-      delete: async (key: string) => { secretsStore.delete(key) },
     },
     scheduler: {
       every: vi.fn(() => 'job-1'),
