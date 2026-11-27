@@ -259,7 +259,7 @@ export async function copyImageToClipboard(id: string): Promise<boolean> {
   return true
 }
 
-// 与 data-model 一致：Electron 43 起对话框不再记忆上次目录，插件自行记忆
+// Electron 43 起对话框不再记忆上次目录，插件自行记忆
 let lastDialogDir: string | undefined
 
 function suggestedName(image: GeneratedImage): string {
