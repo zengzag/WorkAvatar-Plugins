@@ -1,6 +1,6 @@
 ---
 name: lieflat-less-ai-tone
-description: 按 SKILL.md 明确列出的规则识别并改写写作中的 AI 痕迹。只能处理清单内的问题；未命中规则的文字必须原样保留，也不能改变文章框架。适用于写作完成后的成稿清理。 Remove AI writing tells using an explicit whitelist of rules; leaves unmatched text untouched.
+description: "识别并改写写作中的 AI 痕迹：只处理 SKILL.md 清单内的问题，未命中规则的文字保持原样，不改变文章框架。用于成稿清理。"
 ---
 
 # 去AI味

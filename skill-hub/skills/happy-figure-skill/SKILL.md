@@ -1,6 +1,6 @@
 ---
 name: happy-figure-skill
-description: Use when 用户想根据论文、科研文档、研究文本、图注、开题/答辩材料或具备读图条件的参考图生成可复制的 AI 科研绘图提示词；触发场景包括论文配图、科研绘图、图形摘要、Graphical Abstract、机制图、技术路线图、实验装置图、模型架构图、多面板对比图、汇报总览图、参考图风格迁移、未知领域母版生成，或上传/引用 PDF、Word、LaTeX、Markdown、摘要、方法段、图注、课题说明、研究方案、参考图片。Also use when the user asks for scientific figure prompts, research illustration prompts, graphical abstract prompts, mechanism diagrams, technical roadmaps, experimental setup diagrams, model architecture diagrams, multi-panel scientific figures, paper/conference figures, or AI image prompts based on papers, research documents, abstracts, methods sections, figure captions, proposals, reference images, PDFs, Word docs, LaTeX files, Markdown files, or research plans.
+description: "根据论文、研究文本、图注或参考图生成可复制的 AI 科研绘图提示词：论文配图、graphical abstract、机制图、技术路线图、实验装置图、模型架构图、多面板对比；支持 PDF/Word/LaTeX/Markdown 输入。"
 ---
 
 # happy-figure-skill
