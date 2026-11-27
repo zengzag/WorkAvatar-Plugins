@@ -99,44 +99,34 @@ export function registerImageTool(ctx: PluginContext): void {
       name: 'image_generate',
       title: '生成图片',
       summary: '生成 PPT 配图、科研配图或通用图片，并保存到本地作品库',
-      description: `生成图片并保存到本地作品库，返回图片的本地绝对路径（图片已下载落盘）。
+      description: `Generate an image and save it to the local gallery; returns the absolute file paths.
 
-所用服务商与模型由用户在「生图工作室 → 设置 → 生成偏好 → 生图工具模型」中配置，无需在参数中指定。
+The provider and model come from the user's Image Studio settings — do not pass them. Describe only the scene in prompt; use purpose/aspect/size for layout. For scientific or architecture figures, state regions, arrow directions and controlled labels. For image-to-image, pass reference_images (local paths, URLs or data URLs); a previously returned path can be reused for edits.
 
-参数：
-- prompt（必填）：画面描述。普通图片可只描述主体与内容，把版式/风格/留白交给 purpose 等参数控制；科研图与架构图建议写清分区、箭头方向和受控标签，直接产出完整图
-- purpose：用途预设，决定默认比例与画面风格。可选 ppt-slide（PPT 配图）、ppt-cover（PPT 封面）、sci-schematic（科研示意图）、paper-figure（论文插图）、chart（数据图表）、infographic（信息图）、architecture（架构图）、flowchart（流程图）、poster（学术海报）、free（自由创作）。默认取用户设置
-- aspect：画面比例，可选 ${ASPECTS.map((a) => a.value).join(' / ')}；不传则用用途预设（PPT 为 16:9）
-- size：自定义尺寸，如 1920x1080（优先级高于 aspect）
-- title / subtitle：需要模型在图中渲染的文字（可选，易出现错字）
-- no_text：是否禁止图中出现任何文字。默认 false；只有需要后续人工重排文字（可编辑底稿、PPT 整页版式）时才设为 true，成品科研图应带受控短标签
-- transparent：是否输出透明背景（需模型支持）
-- reference_images：参考图数组，支持本地绝对路径、公网 URL 或 data:image/...;base64,...（图生图/多图融合）。上一次生成返回的图片路径可直接填入，用于在已有图上继续修改；本地文件由工具读取并转 base64（超过 2048 长边自动降采样）
-
-返回每张图片的本地绝对路径。若用户未配置 API Key 会返回错误，此时提示用户打开「生图工作室 → 设置」配置。`,
+If no API key is configured, ask the user to open Image Studio → Settings.`,
       parameters: {
         type: 'object',
         properties: {
-          prompt: { type: 'string', description: '画面描述提示词' },
+          prompt: { type: 'string', description: 'Scene description' },
           purpose: {
             type: 'string',
             enum: PURPOSE_IDS,
-            description: '用途预设，决定默认比例与画面风格',
+            description: 'Preset controlling the default aspect and visual style',
           },
           aspect: {
             type: 'string',
             enum: ASPECTS.map((a) => a.value),
-            description: '画面比例',
+            description: 'Aspect ratio (defaults to the purpose preset)',
           },
-          size: { type: 'string', description: '自定义尺寸，如 1920x1080' },
-          title: { type: 'string', description: '图中渲染的主标题（可选）' },
-          subtitle: { type: 'string', description: '图中渲染的副标题（可选）' },
-          no_text: { type: 'boolean', description: '禁止图中出现文字（仅用于后续人工重排的底稿）' },
-          transparent: { type: 'boolean', description: '输出透明背景' },
+          size: { type: 'string', description: 'Custom size, e.g. 1920x1080 (overrides aspect)' },
+          title: { type: 'string', description: 'Title rendered in the image (optional; text may be misspelled)' },
+          subtitle: { type: 'string', description: 'Subtitle rendered in the image (optional)' },
+          no_text: { type: 'boolean', description: 'No text in the image (only for drafts to be re-typeset later)' },
+          transparent: { type: 'boolean', description: 'Transparent background (model support required)' },
           reference_images: {
             type: 'array',
             items: { type: 'string' },
-            description: '参考图本地绝对路径、URL 或 data URL 数组',
+            description: 'Reference images: local paths, URLs or data URLs',
           },
         },
         required: ['prompt'],
