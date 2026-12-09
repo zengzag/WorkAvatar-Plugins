@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  Modal, Form, Input, Switch, DatePicker, Select, InputNumber, Row, Col, Divider, Tag, Space, Tooltip, theme,
+  Modal, Form, Input, Switch, DatePicker, Select, InputNumber, Row, Col, Divider, Tag, Space, Tooltip, Button, theme,
 } from 'antd'
-import { InfoCircleOutlined } from '@ant-design/icons'
+import { InfoCircleOutlined, FolderOpenOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { useTranslation } from 'react-i18next'
+import { getHost } from '../../host'
 import type {
   AutomationTask,
   CreateAutomationTaskInput,
@@ -61,6 +62,7 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
   const isEdit = mode === 'edit'
   const [freq, setFreq] = useState<Freq>('none')
   const [selectedProviderId, setSelectedProviderId] = useState<string>('')
+  const [allowedDirs, setAllowedDirs] = useState<string[]>([])
 
   const initialValues = useMemo(() => {
     if (isEdit && task) {
@@ -74,6 +76,7 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
         provider_id: task.provider_id,
         model_id: task.model_id || undefined,
         high_permission: task.high_permission,
+        allowed_dirs: task.allowed_dirs || [],
         startAt: dayjs(startMs),
         recurrenceFreq: f || 'none',
         recurrenceInterval: task.recurrence_rule?.interval || 1,
@@ -95,6 +98,7 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
       provider_id: defaultProvider,
       model_id: undefined,
       high_permission: false,
+      allowed_dirs: [],
       startAt: start,
       recurrenceFreq: 'none',
       recurrenceInterval: 1,
@@ -107,13 +111,24 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
     }
   }, [isEdit, task, employees, providers])
 
+  // 打开会话指纹：新建/编辑任务时变化，关闭置空。
+  // 模态内容挂载晚于 open，且 Form 实例跨卸载复用 store；只依赖 initialValues 会让
+  // resetFields 用到上一次的值，出现“首次空白/总显示上一次内容”的滞后。
+  const formSessionKey = open
+    ? (isEdit ? `edit:${task?.id ?? ''}:${task?.updated_at ?? ''}` : 'create')
+    : ''
+
   useEffect(() => {
-    if (open) {
-      form.resetFields()
-      setFreq(initialValues.recurrenceFreq as Freq)
-      setSelectedProviderId(initialValues.provider_id as string)
-    }
-  }, [open, initialValues, form])
+    if (!formSessionKey) return
+    form.resetFields()
+    // 显式写入当前任务字段，避免 Form 挂载时的旧 store 覆盖新 initialValues
+    form.setFieldsValue(initialValues)
+    setFreq(initialValues.recurrenceFreq as Freq)
+    setSelectedProviderId(initialValues.provider_id as string)
+    setAllowedDirs((initialValues.allowed_dirs as string[]) || [])
+    // 仅在打开/切换任务时应用一次，避免员工、供应商异步刷新覆盖用户正在编辑的内容
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [formSessionKey, form])
 
   const currentProvider = providers.find((p) => p.id === selectedProviderId)
   const modelOptions = useMemo(() => {
@@ -149,6 +164,7 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
             provider_id: values.provider_id,
             model_id: values.model_id || null,
             high_permission: !!values.high_permission,
+            allowed_dirs: allowedDirs,
             start_at: startAt,
             recurrence_rule: rule,
             is_enabled: !!values.is_enabled,
@@ -164,6 +180,7 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
             provider_id: values.provider_id,
             model_id: values.model_id || null,
             high_permission: !!values.high_permission,
+            allowed_dirs: allowedDirs,
             start_at: startAt,
             recurrence_rule: rule,
             is_enabled: !!values.is_enabled,
@@ -176,6 +193,22 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
     } catch (err: any) {
       // 校验失败 antd 自动展示
     }
+  }
+
+  const browseAllowedDirs = async () => {
+    const caps = getHost()?.hostCapabilities
+    if (!caps) return
+    try {
+      const picked = await caps.showOpenDialog({ properties: ['openDirectory', 'multiSelections'] })
+      if (!picked?.length) return
+      setAllowedDirs((prev) => {
+        const next = [...prev]
+        for (const dir of picked) {
+          if (!next.includes(dir)) next.push(dir)
+        }
+        return next
+      })
+    } catch { /* 用户取消或对话框不可用 */ }
   }
 
   return (
@@ -354,6 +387,34 @@ const AutomationTaskForm: React.FC<AutomationTaskFormProps> = ({
             </Form.Item>
           </Col>
         </Row>
+
+        <Form.Item
+          label={
+            <Space size={4}>
+              <span>{t('automation.fieldAllowedDirs')}</span>
+              <Tooltip title={t('automation.allowedDirsHint')}>
+                <InfoCircleOutlined style={{ color: token.colorTextTertiary }} />
+              </Tooltip>
+            </Space>
+          }
+          style={compactItem}
+        >
+          <Space.Compact style={{ width: '100%' }}>
+            <Select
+              mode="tags"
+              value={allowedDirs}
+              onChange={(value) => setAllowedDirs(value as string[])}
+              placeholder={t('automation.allowedDirsPlaceholder')}
+              tokenSeparators={[',']}
+              open={false}
+              suffixIcon={null}
+              style={{ width: '100%' }}
+            />
+            <Button icon={<FolderOpenOutlined />} onClick={browseAllowedDirs}>
+              {t('automation.browseDirs')}
+            </Button>
+          </Space.Compact>
+        </Form.Item>
 
         {freq !== 'none' && (
           <div style={{ marginBottom: 12 }}>

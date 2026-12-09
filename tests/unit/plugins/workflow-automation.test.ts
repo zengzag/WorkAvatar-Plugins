@@ -131,6 +131,21 @@ describe('workflow 插件 / 自动化 IPC handler', () => {
     expect(res.id).toBe(created.id)
   })
 
+  it('create-task 持久化授权目录并去重', async () => {
+    const create = mock.ipc.handlers.get('create-task')!
+    const created = await create({
+      title: '任务目录',
+      prompt: 'p',
+      employee_id: 'emp-1',
+      provider_id: 'prov-1',
+      start_at: Math.floor(Date.now() / 1000),
+      allowed_dirs: [' /tmp/work ', '/tmp/work', '/tmp/data'],
+    }) as { id: string }
+    const get = mock.ipc.handlers.get('get-task')!
+    const res = await get(created.id) as { allowed_dirs?: string[] }
+    expect(res.allowed_dirs).toEqual(['/tmp/work', '/tmp/data'])
+  })
+
   it('toggle-task 切换启用状态', async () => {
     const create = mock.ipc.handlers.get('create-task')!
     const created = await create({

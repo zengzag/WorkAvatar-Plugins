@@ -14,6 +14,23 @@ function generateId(): string {
   return crypto.randomBytes(12).toString('hex')
 }
 
+/** 任务授权目录归一：去首尾空白、去重（Windows 路径大小写不敏感） */
+function normalizeAllowedDirs(dirs?: string[]): string[] {
+  if (!Array.isArray(dirs)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of dirs) {
+    if (typeof raw !== 'string') continue
+    const dir = raw.trim()
+    if (!dir) continue
+    const key = process.platform === 'win32' ? dir.toLowerCase() : dir
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(dir)
+  }
+  return result
+}
+
 /** 插件库两张表 + plugin_kv 的幂等建表 DDL（迁移与服务初始化共用） */
 export function ensureAutomationTables(db: PluginDatabase): void {
   db.exec('CREATE TABLE IF NOT EXISTS plugin_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
@@ -27,6 +44,7 @@ export function ensureAutomationTables(db: PluginDatabase): void {
       provider_id TEXT NOT NULL,
       model_id TEXT,
       high_permission INTEGER NOT NULL DEFAULT 0,
+      allowed_dirs_json TEXT NOT NULL DEFAULT '[]',
       start_at INTEGER NOT NULL,
       recurrence_rule TEXT DEFAULT '',
       is_enabled INTEGER NOT NULL DEFAULT 1,
@@ -64,6 +82,11 @@ export function ensureAutomationTables(db: PluginDatabase): void {
     CREATE INDEX IF NOT EXISTS idx_automation_runs_status ON automation_runs(status);
     CREATE INDEX IF NOT EXISTS idx_automation_runs_started ON automation_runs(started_at DESC);
   `)
+  // 兼容旧库：已存在的 automation_tasks 补授权目录列
+  const columns = db.prepare('PRAGMA table_info(automation_tasks)').all() as Array<{ name: string }>
+  if (!columns.some((c) => c.name === 'allowed_dirs_json')) {
+    db.exec("ALTER TABLE automation_tasks ADD COLUMN allowed_dirs_json TEXT NOT NULL DEFAULT '[]'")
+  }
 }
 
 // ====== 类型定义 ======
@@ -88,6 +111,8 @@ export interface AutomationTask {
   provider_id: string
   model_id: string | null
   high_permission: boolean
+  /** 任务授权目录：这些目录视为工作区内（文件免确认、命令可写） */
+  allowed_dirs: string[]
   start_at: number
   recurrence_rule: AutomationRecurrenceRule | null
   is_enabled: boolean
@@ -126,6 +151,7 @@ export interface CreateAutomationTaskInput {
   provider_id: string
   model_id?: string | null
   high_permission?: boolean
+  allowed_dirs?: string[]
   start_at: number
   recurrence_rule?: AutomationRecurrenceRule | null
   is_enabled?: boolean
@@ -143,6 +169,7 @@ export interface UpdateAutomationTaskInput {
   provider_id?: string
   model_id?: string | null
   high_permission?: boolean
+  allowed_dirs?: string[]
   start_at?: number
   recurrence_rule?: AutomationRecurrenceRule | null
   is_enabled?: boolean
@@ -245,13 +272,14 @@ class AutomationService {
 
     this.db.prepare(
       `INSERT INTO automation_tasks
-        (id, title, description, prompt, employee_id, provider_id, model_id, high_permission,
+        (id, title, description, prompt, employee_id, provider_id, model_id, high_permission, allowed_dirs_json,
          start_at, recurrence_rule, is_enabled, notify_on_complete, retry_count, tags_json,
          last_run_at, next_run_at, last_status, last_error, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'idle', NULL, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, 'idle', NULL, ?, ?)`
     ).run(
       id, input.title.trim(), input.description || '', input.prompt,
       input.employee_id, input.provider_id, input.model_id ?? null, input.high_permission ? 1 : 0,
+      JSON.stringify(normalizeAllowedDirs(input.allowed_dirs)),
       input.start_at, ruleJson, input.is_enabled === false ? 0 : 1,
       input.notify_on_complete ? 1 : 0, retryCount, JSON.stringify(input.tags || []),
       nextRunAt, now, now
@@ -266,7 +294,7 @@ class AutomationService {
     if (!existing) return null
     if (existing.last_status === 'running') {
       const blocked = ['prompt', 'employee_id', 'provider_id', 'model_id',
-        'recurrence_rule', 'start_at', 'retry_count', 'high_permission']
+        'recurrence_rule', 'start_at', 'retry_count', 'high_permission', 'allowed_dirs']
       if (blocked.some(k => (input as any)[k] !== undefined)) {
         throw new Error('Task is running, cannot modify execution-critical fields')
       }
@@ -287,6 +315,7 @@ class AutomationService {
     if (input.provider_id !== undefined) pushSet('provider_id', input.provider_id)
     if (input.model_id !== undefined) pushSet('model_id', input.model_id ?? null)
     if (input.high_permission !== undefined) pushSet('high_permission', input.high_permission ? 1 : 0)
+    if (input.allowed_dirs !== undefined) pushSet('allowed_dirs_json', JSON.stringify(normalizeAllowedDirs(input.allowed_dirs)))
     if (input.notify_on_complete !== undefined) pushSet('notify_on_complete', input.notify_on_complete ? 1 : 0)
     if (input.retry_count !== undefined) pushSet('retry_count', Math.max(0, Math.min(MAX_RETRY_ATTEMPTS, Math.floor(input.retry_count))))
     if (input.tags !== undefined) pushSet('tags_json', JSON.stringify(input.tags))
@@ -753,6 +782,7 @@ class AutomationService {
             enableThinking: false,
             minimalMode: false,
             highPermission: task.high_permission,
+            allowedDirs: task.allowed_dirs,
           },
           {
             onChunk: (chunk: string) => { assistantContent += chunk },
@@ -940,6 +970,7 @@ class AutomationService {
       provider_id: row.provider_id,
       model_id: row.model_id ?? null,
       high_permission: !!row.high_permission,
+      allowed_dirs: this.safeParseJson<string[]>(row.allowed_dirs_json, []),
       start_at: row.start_at,
       recurrence_rule: row.recurrence_rule ? this.safeParseJson(row.recurrence_rule, null) : null,
       is_enabled: !!row.is_enabled,

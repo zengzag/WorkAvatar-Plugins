@@ -91,6 +91,17 @@ export const migrations: PluginMigration[] = [
       `)
     },
   },
+  {
+    version: '3-automation-allowed-dirs',
+    description: '自动化任务增加授权目录列',
+    run(ctx: PluginMigrationContext): void {
+      const db = ctx.storage.openSqlite('index')
+      const columns = db.prepare('PRAGMA table_info(automation_tasks)').all() as Array<{ name: string }>
+      if (!columns.some((c) => c.name === 'allowed_dirs_json')) {
+        db.exec("ALTER TABLE automation_tasks ADD COLUMN allowed_dirs_json TEXT NOT NULL DEFAULT '[]'")
+      }
+    },
+  },
 ]
 
 let scheduler: AutomationScheduler | null = null

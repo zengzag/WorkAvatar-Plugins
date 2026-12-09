@@ -20,6 +20,8 @@ export interface AutomationTask {
   provider_id: string
   model_id: string | null
   high_permission: boolean
+  /** 任务授权目录：这些目录视为工作区内 */
+  allowed_dirs: string[]
   start_at: number
   recurrence_rule: AutomationRecurrenceRule | null
   is_enabled: boolean
@@ -58,6 +60,7 @@ export interface CreateAutomationTaskInput {
   provider_id: string
   model_id?: string | null
   high_permission?: boolean
+  allowed_dirs?: string[]
   start_at: number
   recurrence_rule?: AutomationRecurrenceRule | null
   is_enabled?: boolean
@@ -75,6 +78,7 @@ export interface UpdateAutomationTaskInput {
   provider_id?: string
   model_id?: string | null
   high_permission?: boolean
+  allowed_dirs?: string[]
   start_at?: number
   recurrence_rule?: AutomationRecurrenceRule | null
   is_enabled?: boolean

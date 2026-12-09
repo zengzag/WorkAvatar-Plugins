@@ -122,7 +122,7 @@ export function createAutomationTools(ctx: PluginContext): PluginToolDefinition[
       summary: '创建新的自动化任务。创建前请先调用 list_employees 和 list_providers 获取 ID。',
       description: `创建一个新的自动化任务。任务将按配置的时间自动触发，由指定数字员工以指定提示词发起对话执行。
 - 必填：title、prompt、employee_id、provider_id、start_at
-- 可选：model_id（不传则用供应商默认模型）、description、recurrence_rule、is_enabled、notify_on_complete、retry_count、tags、high_permission
+- 可选：model_id（不传则用供应商默认模型）、description、recurrence_rule、is_enabled、notify_on_complete、retry_count、tags、high_permission、allowed_dirs
 
 recurrence_rule 格式：{"freq":"daily|weekdays|weekly|monthly|yearly","interval":数字,"count":可选,"until":可选unix秒}
 - 不传 recurrence_rule 表示不重复（仅执行一次）
@@ -155,6 +155,11 @@ ${TIME_HINT}`,
           retry_count: { type: 'number', description: '失败重试次数（0-3，默认 0）', minimum: 0, maximum: 3 },
           tags: { type: 'array', items: { type: 'string' }, description: '标签列表' },
           high_permission: { type: 'boolean', description: '是否允许高权限（操作工作区外文件，默认 false）' },
+          allowed_dirs: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '任务授权目录（绝对路径）：这些目录视为工作区内，文件读写与命令无需确认；不传则不额外授权',
+          },
         },
         required: ['title', 'prompt', 'employee_id', 'provider_id', 'start_at'],
       },
@@ -181,6 +186,7 @@ ${TIME_HINT}`,
             retry_count: args.retry_count != null ? Math.max(0, Math.min(3, Math.floor(Number(args.retry_count)))) : 0,
             tags: Array.isArray(args.tags) ? args.tags.map(String) : [],
             high_permission: args.high_permission === true,
+            allowed_dirs: Array.isArray(args.allowed_dirs) ? args.allowed_dirs.map(String) : undefined,
           })
           service().broadcastDataChanged('task')
           return {
@@ -230,6 +236,11 @@ ${TIME_HINT}`,
           retry_count: { type: 'number', description: '失败重试次数（0-3）', minimum: 0, maximum: 3 },
           tags: { type: 'array', items: { type: 'string' }, description: '标签列表' },
           high_permission: { type: 'boolean', description: '是否允许高权限' },
+          allowed_dirs: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '任务授权目录（绝对路径），传空数组表示清除',
+          },
         },
         required: ['id'],
       },
@@ -253,6 +264,7 @@ ${TIME_HINT}`,
           if (args.retry_count !== undefined) input.retry_count = Math.max(0, Math.min(3, Math.floor(Number(args.retry_count))))
           if (args.tags !== undefined) input.tags = Array.isArray(args.tags) ? args.tags.map(String) : []
           if (args.high_permission !== undefined) input.high_permission = args.high_permission === true
+          if (args.allowed_dirs !== undefined) input.allowed_dirs = Array.isArray(args.allowed_dirs) ? args.allowed_dirs.map(String) : []
 
           const task = service().updateTask(input)
           if (!task) return { success: false, error: '任务不存在' }
