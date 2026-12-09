@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { startTransition, useEffect, useRef, useState } from 'react'
 
 /** 实时识别完成的段落 */
 export interface RealtimeSegment {
@@ -81,3 +82,29 @@ export const useVoiceRecordingStore = create<VoiceRecordingState>((set) => ({
     realtimeSegmentsBySource: {},
   }),
 }))
+
+/**
+ * 低优先级订阅录音 store 的高频字段（实时文本/段落/时长/电平）。
+ * 直接 useStore 订阅会以同步优先级重渲染：录音页可见时每秒 10~60 次同步更新会不断打断
+ * 宿主导航的 startTransition，导致点击导航被拖到数秒后才切换。
+ * 这里手动订阅并把更新放进 transition，低优先级刷新不再抢占导航。
+ */
+export function useDeferredRecordingStore<T>(selector: (state: VoiceRecordingState) => T): T {
+  const selectorRef = useRef(selector)
+  selectorRef.current = selector
+  const [value, setValue] = useState<T>(() => selector(useVoiceRecordingStore.getState()))
+  const valueRef = useRef(value)
+  valueRef.current = value
+  useEffect(() => {
+    const sync = () => {
+      const next = selectorRef.current(useVoiceRecordingStore.getState())
+      if (Object.is(next, valueRef.current)) return
+      valueRef.current = next
+      startTransition(() => setValue(next))
+    }
+    // 订阅前先对齐一次，避免 render 与 effect 之间丢失的更新
+    sync()
+    return useVoiceRecordingStore.subscribe(sync)
+  }, [])
+  return value
+}

@@ -20,7 +20,7 @@ import remarkGfm from 'remark-gfm'
 import dayjs from 'dayjs'
 import { useVoice, type VoiceTask, type TranscriptSegment } from '../useVoice'
 import { recordingSession, clearRecordingSession, isRecordingActive } from '../voice-recording-session'
-import { useVoiceRecordingStore } from '../voice-recording.store'
+import { useVoiceRecordingStore, useDeferredRecordingStore } from '../voice-recording.store'
 import { usePageVisible } from '@workavatar/plugin-sdk/renderer'
 
 const { Text, Title } = Typography
@@ -172,7 +172,7 @@ type RecordSource = 'mic' | 'system' | 'both'
  */
 const RecordingLevelMeter: React.FC<{ paused: boolean }> = ({ paused }) => {
   const { token } = theme.useToken()
-  const audioLevel = useVoiceRecordingStore(s => s.audioLevel)
+  const audioLevel = useDeferredRecordingStore(s => s.audioLevel)
   const bars = Array.from({ length: 5 }, (_, i) => {
     const phase = (audioLevel / 100) * (1 - i * 0.15)
     return paused ? 3 : Math.max(3, Math.min(20, phase * 24 + Math.random() * 4))
@@ -210,7 +210,7 @@ const RecordingLevelMeter: React.FC<{ paused: boolean }> = ({ paused }) => {
 
 /** 录音时长显示：独立订阅 store.duration，避免 5fps 的计时器刷新触发整页重渲染 */
 const RecordingTimer: React.FC = () => {
-  const duration = useVoiceRecordingStore(s => s.duration)
+  const duration = useDeferredRecordingStore(s => s.duration)
   return <>{formatDuration(duration)}</>
 }
 
@@ -271,9 +271,9 @@ const RealtimeTranscriptPanel: React.FC<RealtimeTranscriptPanelProps> = React.me
 }) => {
   const { t } = useTranslation('voice')
   const { token } = theme.useToken()
-  const realtimeTextBySource = useVoiceRecordingStore(s => s.realtimeTextBySource)
-  const realtimeSegmentsBySource = useVoiceRecordingStore(s => s.realtimeSegmentsBySource)
-  const recordDuration = useVoiceRecordingStore(s => s.duration)
+  const realtimeTextBySource = useDeferredRecordingStore(s => s.realtimeTextBySource)
+  const realtimeSegmentsBySource = useDeferredRecordingStore(s => s.realtimeSegmentsBySource)
+  const recordDuration = useDeferredRecordingStore(s => s.duration)
 
   // 字幕区自适应滚动：用户向上滚动时暂停自动滚动，重新滚到底部时恢复
   const scrollRef = useRef<HTMLDivElement | null>(null)
@@ -1922,15 +1922,20 @@ const KMSVoiceView: React.FC<KMSVoiceViewProps> = ({ onOpenSettings }) => {
                 </Button>
               )}
               {(task.status === 'transcribed' || task.status === 'completed') && (
-                <Dropdown
-                  menu={{
-                    items: [
-                      { key: 'meeting_minutes', label: t('voice.minutesType_meeting_minutes'), icon: <ProfileOutlined /> },
-                      { type: 'divider' as const },
-                      { key: 'custom', label: t('voice.minutesType_custom'), icon: <EditOutlined /> },
-                    ],
-                    onClick: ({ key }) => {
-                      if (key === 'custom') {
+                <Space.Compact>
+                  <Button
+                    type="primary"
+                    icon={<ThunderboltOutlined />}
+                    onClick={() => handleGenerateMinutes(task)}
+                  >
+                    {t('voice.generateMinutes')}
+                  </Button>
+                  <Dropdown
+                    trigger={['click']}
+                    menu={{
+                      items: [{ key: 'custom', label: t('voice.minutesType_custom'), icon: <EditOutlined /> }],
+                      onClick: ({ key }) => {
+                        if (key !== 'custom') return
                         let customPrompt = ''
                         modal.confirm({
                           title: t('voice.customPromptTitle'),
@@ -1949,19 +1954,12 @@ const KMSVoiceView: React.FC<KMSVoiceViewProps> = ({ onOpenSettings }) => {
                             }
                           },
                         })
-                      } else {
-                        handleGenerateMinutes(task)
-                      }
-                    },
-                  }}
-                >
-                  <Button
-                    type="primary"
-                    icon={<ThunderboltOutlined />}
+                      },
+                    }}
                   >
-                    {t('voice.generateMinutes')} <DownOutlined />
-                  </Button>
-                </Dropdown>
+                    <Button type="primary" icon={<DownOutlined />} />
+                  </Dropdown>
+                </Space.Compact>
               )}
               {task.status === 'generating_minutes' && (
                 <Button
