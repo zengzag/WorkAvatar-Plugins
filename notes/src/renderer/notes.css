@@ -977,3 +977,82 @@ html.dark .notes-search-mark {
   }
 }
 
+/* 手机/竖屏平板：工具栏换行、侧栏与大纲改为浮层，避免把编辑区挤到不可用 */
+@media (max-width: 768px) {
+  .notes-topbar {
+    height: auto;
+    min-height: 44px;
+    flex-wrap: wrap;
+    padding: 4px 6px;
+    row-gap: 4px;
+  }
+  .notes-topbar-center {
+    order: 3;
+    width: 100%;
+    justify-content: flex-start;
+    overflow-x: auto;
+  }
+  .notes-topbar .ant-btn {
+    min-width: 34px;
+    min-height: 34px;
+  }
+  .notes-resizer {
+    display: none;
+  }
+  .notes-main {
+    position: relative;
+  }
+  .notes-sidebar {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 30;
+    width: min(82vw, 300px) !important;
+    border-right: 1px solid var(--wa-line-2);
+    box-shadow: var(--wa-glass-shadow);
+  }
+  .notes-sidebar-backdrop {
+    position: absolute;
+    inset: 0;
+    z-index: 25;
+    background: rgba(8, 12, 22, 0.42);
+  }
+  .notes-outline {
+    position: absolute;
+    right: 0;
+    top: 0;
+    bottom: 0;
+    z-index: 28;
+    width: min(72vw, 260px) !important;
+    border-left: 1px solid var(--wa-line-2);
+    box-shadow: var(--wa-glass-shadow);
+  }
+  .notes-editor-area {
+    flex-direction: column;
+  }
+  .notes-editor-pane {
+    flex: 1 1 50%;
+  }
+  .notes-tab {
+    max-width: 160px;
+  }
+  /* 触屏没有悬停：关闭按钮常显 */
+  .notes-tab-close {
+    opacity: 0.6;
+  }
+  .notes-toolbar-btn.ant-btn {
+    width: 34px;
+    min-width: 34px;
+    height: 34px;
+  }
+  /* 避免 iOS 聚焦自动放大：编辑器正文 16px 起 */
+  .notes-vditor-container .vditor-ir pre.vditor-reset,
+  .notes-vditor-container .vditor-sv,
+  .notes-vditor-container .vditor-sv pre.vditor-reset,
+  .notes-vditor-container .vditor-preview,
+  .notes-preview {
+    font-size: max(16px, var(--notes-editor-font-size, 16px)) !important;
+  }
+}
+

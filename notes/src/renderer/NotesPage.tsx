@@ -107,6 +107,8 @@ const NotesPage: React.FC = () => {
   const notes = useNotes()
 
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia('(max-width: 768px)').matches)
   const [sidebarWidth, setSidebarWidth] = useState<number>(notes.settings.sidebar_width || 260)
   const [outlineWidth, setOutlineWidth] = useState<number>(notes.settings.outline_width || 260)
   const [selectedCount, setSelectedCount] = useState(0)
@@ -122,6 +124,13 @@ const NotesPage: React.FC = () => {
   useEffect(() => {
     notes.init()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    const mql = window.matchMedia('(max-width: 768px)')
+    const onChange = () => setNarrow(mql.matches)
+    mql.addEventListener('change', onChange)
+    return () => mql.removeEventListener('change', onChange)
+  }, [])
 
   // 订阅宿主"打开方式"传入的外部 .md 文件（能力未注入时为 no-op）
   useEffect(() => {
@@ -463,6 +472,9 @@ const NotesPage: React.FC = () => {
       </div>
 
       <div className="notes-main">
+        {!sidebarCollapsed && narrow && (
+          <div className="notes-sidebar-backdrop" onClick={handleToggleSidebar} />
+        )}
         {!sidebarCollapsed && (
           <>
             <div className="notes-sidebar" style={{ width: sidebarWidth, background: 'var(--wa-panel)' }}>
@@ -480,7 +492,12 @@ const NotesPage: React.FC = () => {
                   sort={notes.settings.tree_sort}
                   sortDir={notes.settings.tree_sort_dir}
                   onExpandedFoldersChange={handleExpandedFoldersChange}
-                  onOpen={(relPath) => notes.openNote(relPath)}
+                  onOpen={(relPath) => {
+                    if (narrow && !notes.settings.sidebar_collapsed) {
+                      notes.updateSettings({ sidebar_collapsed: true })
+                    }
+                    notes.openNote(relPath)
+                  }}
                   onRefresh={notes.refreshTree}
                   onCreateNote={notes.createNote}
                   onCreateFolder={notes.createFolder}

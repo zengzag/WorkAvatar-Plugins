@@ -1,0 +1,46 @@
+/* 手机/竖屏平板：工具栏换行，日历与待办上下堆叠，避免横向互相挤压 */
+@media (max-width: 768px) {
+  .calendar-toolbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 10px !important;
+    height: auto;
+  }
+  .calendar-toolbar .ant-space {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .calendar-toolbar .ant-btn {
+    min-height: 34px;
+  }
+  .calendar-main {
+    flex-direction: column !important;
+    overflow: hidden;
+  }
+  .calendar-grid-wrap {
+    flex: 1 1 55% !important;
+    min-height: 0;
+    padding: 8px !important;
+    width: 100%;
+    box-sizing: border-box;
+  }
+  .calendar-todo-panel {
+    width: 100% !important;
+    flex: 1 1 45% !important;
+    min-height: 0;
+    border-left: none !important;
+    border-top: 1px solid var(--wa-line-2);
+  }
+  .calendar-todo-panel .ant-btn {
+    min-height: 34px;
+  }
+  /* 避免 iOS 聚焦输入框自动放大 */
+  .calendar-toolbar input,
+  .calendar-todo-panel input,
+  .ant-modal input,
+  .ant-modal textarea,
+  .ant-modal .ant-input,
+  .ant-modal .ant-select-selection-search-input {
+    font-size: 16px !important;
+  }
+}

@@ -1,6 +1,7 @@
 /**
  * calendar 插件渲染端入口
  */
+import './calendar.css'
 import { Button, notification } from 'antd'
 import { setBridge, setHostI18n, cal, hostT } from './store'
 import CalendarPage from './CalendarPage'

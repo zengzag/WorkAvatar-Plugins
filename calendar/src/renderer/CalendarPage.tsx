@@ -252,7 +252,7 @@ const CalendarPage: React.FC = () => {
   return (
     <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--wa-content-bg)' }}>
       {/* 顶部工具栏 */}
-      <div style={{
+      <div className="calendar-toolbar" style={{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
@@ -298,8 +298,8 @@ const CalendarPage: React.FC = () => {
       </div>
 
       {/* 主体：左日历 + 右待办 */}
-      <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <div ref={calendarWrapRef} style={{ flex: 1, minWidth: 0, padding: 12, overflow: 'auto' }}>
+      <div className="calendar-main" style={{ flex: 1, minHeight: 0, display: 'flex' }}>
+        <div ref={calendarWrapRef} className="calendar-grid-wrap" style={{ flex: 1, minWidth: 0, padding: 12, overflow: 'auto' }}>
           <CalendarPanel
             view={cal.view}
             currentDate={cal.currentDate}
@@ -313,7 +313,7 @@ const CalendarPage: React.FC = () => {
             onEditTodo={openEditTodo}
           />
         </div>
-        <div style={{
+        <div className="calendar-todo-panel" style={{
           width: 360,
           flexShrink: 0,
           borderLeft: `1px solid ${token.colorBorderSecondary}`,
