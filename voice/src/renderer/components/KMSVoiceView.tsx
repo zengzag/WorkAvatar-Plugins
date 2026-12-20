@@ -25,10 +25,10 @@ import { usePageVisible } from '@workavatar/plugin-sdk/renderer'
 
 const { Text, Title } = Typography
 
-/** 将本地文件绝对路径转换为 app-file:// 协议 URL */
+/** 将本地文件绝对路径转换为 app-file:// 协议 URL（固定 host `local`，避免被 Chromium 当作域名小写化） */
 function pathToAppFileUrl(filePath: string): string {
   const normalized = filePath.replace(/\\/g, '/')
-  return `app-file:///${encodeURI(normalized)}`
+  return `app-file://local${normalized.startsWith('/') ? '' : '/'}${encodeURI(normalized)}`
 }
 
 /** 格式化时长（秒 → mm:ss 或 h:mm:ss） */

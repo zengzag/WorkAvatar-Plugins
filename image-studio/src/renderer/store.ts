@@ -89,7 +89,7 @@ export function toFileUrl(filePath: string): string {
       return index === 0 ? value.replace(/%3A/i, ':') : value
     })
     .join('/')
-  return `app-file:///${encoded}`
+  return `app-file://local${encoded.startsWith('/') ? encoded : `/${encoded}`}`
 }
 
 // ====== 状态 ======
