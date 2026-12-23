@@ -14,6 +14,7 @@ import type {
   CalendarTodoStats,
   CalendarSettings,
   OutlookSyncStatus,
+  PeerSyncStatus,
   ListEventsParams,
   CreateEventInput,
   UpdateEventInput,
@@ -125,6 +126,16 @@ export const cal = {
     clearRemote: () => invoke<ResultWithError<OutlookSyncStatus>>('outlook-clear-remote'),
   },
 
+  // 多设备同步
+  peer: {
+    status: () => invoke<ResultWithError<PeerSyncStatus>>('peer-status'),
+    setConfig: (partial: { enabled?: boolean; address?: string; interval_min?: number }) =>
+      invoke<ResultWithError<PeerSyncStatus>>('peer-set-config', partial),
+    pair: (params: { address: string; code: string; interval_min?: number }) =>
+      invoke<ResultWithError<PeerSyncStatus>>('peer-pair', params),
+    syncNow: () => invoke<ResultWithError<PeerSyncStatus>>('peer-sync-now'),
+  },
+
   // 事件订阅（返回取消订阅函数）
   onDataChanged: (cb: (payload: { scope: 'event' | 'todo' | 'settings'; ts: number }) => void): (() => void) =>
     onEvent('data-changed', (payload) => cb(payload as { scope: 'event' | 'todo' | 'settings'; ts: number })),
@@ -134,6 +145,8 @@ export const cal = {
     onEvent('notify-click', (payload) => cb(payload as NotifyClickPayload)),
   onSyncChanged: (cb: (status: OutlookSyncStatus) => void): (() => void) =>
     onEvent('outlook-sync-changed', (payload) => cb(payload as OutlookSyncStatus)),
+  onPeerSyncChanged: (cb: (status: PeerSyncStatus) => void): (() => void) =>
+    onEvent('peer-sync-changed', (payload) => cb(payload as PeerSyncStatus)),
 }
 
-export type { DeleteInstanceMode, NotifyPayload, NotifyClickPayload, OutlookSyncStatus }
+export type { DeleteInstanceMode, NotifyPayload, NotifyClickPayload, OutlookSyncStatus, PeerSyncStatus }

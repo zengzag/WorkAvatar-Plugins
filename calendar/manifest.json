@@ -1,9 +1,9 @@
 {
   "id": "calendar",
   "name": "Calendar",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "engine": ">=0.2.0",
-  "description": "日历与待办管理，支持日程事件、待办任务、重复规则、提醒、Outlook 同步",
+  "description": "日历与待办管理，支持日程事件、待办任务、重复规则、提醒、Outlook 同步与多设备同步",
   "author": "WorkAvatar",
   "main": "dist/main/index.cjs",
   "renderer": "dist/renderer/index.js",
@@ -13,7 +13,9 @@
     "list-todos", "list-todo-instances", "create-todo", "update-todo", "delete-todo", "delete-todo-instance", "complete-todo", "todo-stats",
     "get-settings", "set-settings",
     "export-data", "import-data",
-    "outlook-login", "outlook-logout", "outlook-status", "outlook-set-config", "outlook-sync-now", "outlook-clear-remote"
+    "outlook-login", "outlook-logout", "outlook-status", "outlook-set-config", "outlook-sync-now", "outlook-clear-remote",
+    "peer-status", "peer-set-config", "peer-pair", "peer-sync-now",
+    "peer-hub-pull", "peer-hub-push", "peer-hub-merge"
   ],
   "employees": [
     {

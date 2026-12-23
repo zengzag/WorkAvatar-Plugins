@@ -15,6 +15,7 @@ import type {
 } from './calendar-service'
 import { getCalendarService } from './calendar-service'
 import { getOutlookAuthService } from './outlook-auth'
+import { isPeerClientActive } from './peer-sync'
 
 const GRAPH_BASE = 'https://graph.microsoft.com/v1.0'
 /** 推送到 Outlook 的目标日历名 / To Do 列表名 */
@@ -197,6 +198,8 @@ class OutlookSyncService {
   }
 
   private async runCheck(): Promise<void> {
+    // 客户端同步模式下 Outlook 推送统一由主机负责
+    if (isPeerClientActive(this.ctx)) return
     const cfg = this.getConfig()
     if (!cfg.enabled || !cfg.auto_sync) return
     if (!getOutlookAuthService(this.ctx).isLoggedIn()) return
@@ -224,7 +227,7 @@ class OutlookSyncService {
    */
   async clearRemoteAndResync(): Promise<OutlookSyncStatus> {
     const auth = getOutlookAuthService(this.ctx)
-    if (this.syncing || !auth.isLoggedIn()) return this.getStatus()
+    if (this.syncing || !auth.isLoggedIn() || isPeerClientActive(this.ctx)) return this.getStatus()
     this.syncing = true
     this.broadcast()
     let purged = false
@@ -291,6 +294,8 @@ class OutlookSyncService {
   // ====== 同步主流程 ======
 
   async runSync(force = false): Promise<void> {
+    // 客户端同步模式下 Outlook 推送统一由主机负责（不删除本地登录凭证，仅跳过）
+    if (isPeerClientActive(this.ctx)) return
     const auth = getOutlookAuthService(this.ctx)
     if (this.syncing || !auth.isLoggedIn()) return
     const cfg = this.getConfig()

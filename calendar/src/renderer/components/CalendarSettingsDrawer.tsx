@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useState, useCallback } from 'react'
 import {
-  Drawer, Tabs, Switch, Select, Card, Divider, theme, App, Button, Space, Tag, Tooltip, Popconfirm,
+  Drawer, Tabs, Switch, Select, Card, Divider, theme, App, Button, Space, Tag, Tooltip, Popconfirm, Input, InputNumber,
 } from 'antd'
 import {
   BellOutlined, NotificationOutlined, CloudSyncOutlined, LoginOutlined, LogoutOutlined, SyncOutlined,
-  ExportOutlined, ImportOutlined, DatabaseOutlined, DeleteOutlined,
+  ExportOutlined, ImportOutlined, DatabaseOutlined, DeleteOutlined, LaptopOutlined, LinkOutlined,
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { cal } from '../store'
 import SettingsItem from './SettingsItem'
-import type { CalendarSettings, OutlookSyncStatus } from '../types'
+import type { CalendarSettings, OutlookSyncStatus, PeerSyncStatus } from '../types'
 
 interface CalendarSettingsDrawerProps {
   open: boolean
@@ -47,6 +47,14 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
   const [syncLoading, setSyncLoading] = useState(false)
   const [resetLoading, setResetLoading] = useState(false)
 
+  // 多设备同步（设备同步 tab）
+  const [peer, setPeer] = useState<PeerSyncStatus | null>(null)
+  const [peerAddress, setPeerAddress] = useState('')
+  const [peerCode, setPeerCode] = useState('')
+  const [peerInterval, setPeerInterval] = useState(10)
+  const [peerBusy, setPeerBusy] = useState(false)
+  const [remoteStatus, setRemoteStatus] = useState<any>(null)
+
   useEffect(() => {
     if (open) {
       setEnableSystemNotification(settings?.enable_system_notification ?? true)
@@ -55,6 +63,22 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
       cal.outlook.status().then(result => {
         if (result && !result.error) setOutlook(result as OutlookSyncStatus)
       }).catch(() => { /* ignore */ })
+      cal.peer.status().then(result => {
+        if (result && !result.error) {
+          const status = result as PeerSyncStatus
+          setPeer(status)
+          setPeerAddress(status.address || '')
+          setPeerInterval(status.interval_min || 10)
+          setPeerCode('')
+        }
+      }).catch(() => { /* ignore */ })
+      // 读取宿主远程访问状态（浏览器会话无该 API 时忽略）
+      try {
+        const api = (window as any).electronAPI?.remote
+        if (api?.getStatus) {
+          api.getStatus().then((s: any) => setRemoteStatus(s || null)).catch(() => { /* ignore */ })
+        }
+      } catch { /* ignore */ }
     }
   }, [open, settings])
 
@@ -63,6 +87,14 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
     const unsubscribe = cal.onSyncChanged((status) => {
       setOutlook(status)
       setSyncLoading(false)
+    })
+    return () => { unsubscribe() }
+  }, [])
+
+  // 多设备同步状态推送
+  useEffect(() => {
+    const unsubscribe = cal.onPeerSyncChanged((status) => {
+      setPeer(status)
     })
     return () => { unsubscribe() }
   }, [])
@@ -187,6 +219,124 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
     return `${Math.floor(m / 1440)} ${t('calendar.daysBefore')}`
   }, [t])
 
+  // ====== 多设备同步操作 ======
+
+  const handlePeerToggle = useCallback(async (checked: boolean) => {
+    try {
+      const result = await cal.peer.setConfig({ enabled: checked })
+      if (result && (result as any).error) {
+        message.error((result as any).error)
+      } else if (result) {
+        setPeer(result as PeerSyncStatus)
+      }
+    } catch (err: any) {
+      message.error(err?.message || t('calendar.saveFailed'))
+    }
+  }, [message, t])
+
+  const handlePeerIntervalChange = useCallback(async (value: number | null) => {
+    const n = Math.max(1, Math.min(1440, Math.round(Number(value) || 10)))
+    setPeerInterval(n)
+    try {
+      const result = await cal.peer.setConfig({ interval_min: n })
+      if (result && (result as any).error) {
+        message.error((result as any).error)
+      } else if (result) {
+        setPeer(result as PeerSyncStatus)
+      }
+    } catch (err: any) {
+      message.error(err?.message || t('calendar.saveFailed'))
+    }
+  }, [message, t])
+
+  const savePeerAddress = useCallback(async () => {
+    const trimmed = peerAddress.trim()
+    if (!peer || trimmed === (peer.address || '')) return
+    try {
+      const result = await cal.peer.setConfig({ address: trimmed })
+      if (result && (result as any).error) {
+        message.error((result as any).error)
+      } else if (result) {
+        const status = result as PeerSyncStatus
+        setPeer(status)
+        setPeerAddress(status.address || '')
+      }
+    } catch (err: any) {
+      message.error(err?.message || t('calendar.saveFailed'))
+    }
+  }, [peer, peerAddress, message, t])
+
+  const handlePeerPair = useCallback(async () => {
+    const addr = peerAddress.trim()
+    if (!addr) {
+      message.warning(t('calendar.peerErrAddressRequired'))
+      return
+    }
+    if (!peerCode.trim()) {
+      message.warning(t('calendar.peerErrCodeRequired'))
+      return
+    }
+    setPeerBusy(true)
+    try {
+      const result = await cal.peer.pair({ address: addr, code: peerCode.trim(), interval_min: peerInterval })
+      if (result && (result as any).error) {
+        message.error((result as any).error)
+      } else if (result) {
+        const status = result as PeerSyncStatus
+        setPeer(status)
+        setPeerAddress(status.address || '')
+        setPeerCode('')
+        if (status.last_error) {
+          message.error(status.last_error)
+        } else if (status.last_result && status.last_result.mode === 'merge') {
+          message.success(t('calendar.peerMergeDone', {
+            added: status.last_result.merged_added,
+            updated: status.last_result.merged_updated,
+            deduped: status.last_result.merged_deduped,
+          }))
+        } else {
+          message.success(t('calendar.peerPairSuccess'))
+        }
+      }
+    } catch (err: any) {
+      message.error(err?.message || t('calendar.peerPairFailed'))
+    } finally {
+      setPeerBusy(false)
+    }
+  }, [peerAddress, peerCode, peerInterval, message, t])
+
+  const handlePeerSyncNow = useCallback(async () => {
+    setPeerBusy(true)
+    try {
+      const result = await cal.peer.syncNow()
+      if (result && (result as any).error) {
+        message.error((result as any).error)
+        if ((result as any).enabled !== undefined) setPeer(result as PeerSyncStatus)
+      } else if (result) {
+        const status = result as PeerSyncStatus
+        setPeer(status)
+        if (status.last_error) {
+          message.error(status.last_error)
+        } else if (status.last_result) {
+          const lr = status.last_result
+          if (lr.mode === 'merge') {
+            message.success(t('calendar.peerMergeDone', {
+              added: lr.merged_added, updated: lr.merged_updated, deduped: lr.merged_deduped,
+            }))
+          } else {
+            message.success(t('calendar.peerSyncDone', {
+              pushed: lr.pushed, pulled: lr.pulled, conflicts: lr.conflicts,
+            }))
+          }
+        }
+      }
+    } catch (err: any) {
+      message.error(err?.message || t('calendar.peerSyncFailed'))
+    } finally {
+      setPeerBusy(false)
+    }
+  }, [message, t])
+
   const cardStyle: React.CSSProperties = { borderColor: token.colorBorderSecondary }
 
   // 保存单个字段，避免多字段聚合失败
@@ -283,6 +433,19 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
   )
 
   const renderOutlookTab = () => {
+    // 客户端同步模式下：Outlook 登录与推送由主机负责
+    if (peer?.is_client) {
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <Card size="small" style={cardStyle}>
+            <SettingsItem
+              title={t('calendar.outlookHostOnlyTitle')}
+              description={t('calendar.outlookHostOnlyHint')}
+            />
+          </Card>
+        </div>
+      )
+    }
     const signedIn = !!outlook?.signed_in
     const cfg = outlook?.config
     const syncing = outlook?.syncing || syncLoading
@@ -465,6 +628,176 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
     </div>
   )
 
+  const renderPeerTab = () => {
+    const remoteOn = !!(remoteStatus?.enabled && remoteStatus?.running)
+    const remoteAddresses: string[] = Array.isArray(remoteStatus?.addresses)
+      ? remoteStatus.addresses.map((ip: string) => `https://${ip}:${remoteStatus.port || 47820}`)
+      : []
+    const statusText = (() => {
+      if (peer?.syncing) return <Tag color="processing" icon={<SyncOutlined spin />}>{t('calendar.peerSyncing')}</Tag>
+      if (peer?.last_error) return <Tag color="error">{peer.last_error}</Tag>
+      if (!peer?.paired) return <Tag>{t('calendar.peerStatusUnpaired')}</Tag>
+      if (peer?.last_result && peer.last_result.mode === 'delta') {
+        return (
+          <Tag color={peer.last_result.conflicts > 0 ? 'warning' : 'success'}>
+            {t('calendar.peerSyncResult', {
+              pushed: peer.last_result.pushed,
+              pulled: peer.last_result.pulled,
+              conflicts: peer.last_result.conflicts,
+            })}
+          </Tag>
+        )
+      }
+      if (peer?.last_result && peer.last_result.mode === 'merge') {
+        return (
+          <Tag color="success">
+            {t('calendar.peerMergeResult', {
+              added: peer.last_result.merged_added,
+              updated: peer.last_result.merged_updated,
+              deduped: peer.last_result.merged_deduped,
+            })}
+          </Tag>
+        )
+      }
+      return <Tag color="success">{t('calendar.peerStatusPaired')}</Tag>
+    })()
+
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <Card size="small" style={cardStyle}>
+          <SettingsItem
+            title={t('calendar.peerHostTitle')}
+            description={
+              <Space direction="vertical" size={2}>
+                <span>{t('calendar.peerHostHint')}</span>
+                {remoteStatus ? (
+                  remoteOn ? (
+                    <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                      {t('calendar.peerHostRemoteOn', { addresses: remoteAddresses.join(' / ') || '-' })}
+                    </span>
+                  ) : (
+                    <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                      {t('calendar.peerHostRemoteOff')}
+                    </span>
+                  )
+                ) : null}
+              </Space>
+            }
+            extra={
+              remoteStatus ? (
+                <Tag color={remoteOn ? 'success' : 'default'}>
+                  {remoteOn ? t('calendar.peerHostAvailable') : t('calendar.peerHostUnavailable')}
+                </Tag>
+              ) : null
+            }
+          />
+        </Card>
+
+        <Card size="small" style={cardStyle}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <SettingsItem
+              title={t('calendar.peerEnable')}
+              description={t('calendar.peerEnableHint')}
+              extra={
+                <Switch
+                  checked={!!peer?.enabled}
+                  disabled={!!peer?.syncing}
+                  onChange={handlePeerToggle}
+                />
+              }
+            />
+            <Divider style={{ margin: '4px 0' }} />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 13 }}>{t('calendar.peerAddress')}</span>
+              <Input
+                value={peerAddress}
+                onChange={(e) => setPeerAddress(e.target.value)}
+                onBlur={savePeerAddress}
+                placeholder={t('calendar.peerAddressPlaceholder')}
+                allowClear
+                disabled={!!peer?.syncing}
+              />
+              <span style={{ fontSize: 12, color: token.colorTextSecondary }}>{t('calendar.peerAddressHint')}</span>
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <span style={{ fontSize: 13 }}>{t('calendar.peerCode')}</span>
+              <Space>
+                <Input.Password
+                  value={peerCode}
+                  onChange={(e) => setPeerCode(e.target.value)}
+                  placeholder={t('calendar.peerCodePlaceholder')}
+                  style={{ width: 220 }}
+                  disabled={!!peer?.syncing}
+                />
+                <Button
+                  type="primary"
+                  icon={<LinkOutlined />}
+                  loading={peerBusy}
+                  disabled={!!peer?.syncing}
+                  onClick={handlePeerPair}
+                >
+                  {t('calendar.peerPairButton')}
+                </Button>
+              </Space>
+              <span style={{ fontSize: 12, color: token.colorTextSecondary }}>{t('calendar.peerCodeHint')}</span>
+            </div>
+            <Divider style={{ margin: '4px 0' }} />
+            <SettingsItem
+              title={t('calendar.peerInterval')}
+              description={t('calendar.peerIntervalHint')}
+              extra={
+                <InputNumber
+                  min={1}
+                  max={1440}
+                  value={peerInterval}
+                  onChange={(v) => handlePeerIntervalChange(v as number | null)}
+                  addonAfter={t('calendar.peerIntervalUnit')}
+                  style={{ width: 140 }}
+                  disabled={!!peer?.syncing}
+                />
+              }
+            />
+          </div>
+        </Card>
+
+        <Card size="small" style={cardStyle}>
+          <SettingsItem
+            title={t('calendar.peerSyncNow')}
+            description={
+              <Space direction="vertical" size={2}>
+                <span>{t('calendar.peerSyncNowHint')}</span>
+                {statusText}
+                {typeof peer?.last_sync_at === 'number' && (
+                  <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                    {t('calendar.peerLastSyncAt')}: {formatTime(peer.last_sync_at)}
+                  </span>
+                )}
+                {!!peer?.outbox_count && (
+                  <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                    {t('calendar.peerOutboxPending', { count: peer.outbox_count })}
+                  </span>
+                )}
+              </Space>
+            }
+            extra={
+              <Button
+                size="small"
+                type="primary"
+                ghost
+                icon={<CloudSyncOutlined />}
+                disabled={!peer?.paired || !peer?.enabled}
+                loading={!!peer?.syncing || peerBusy}
+                onClick={handlePeerSyncNow}
+              >
+                {t('calendar.peerSyncNowButton')}
+              </Button>
+            }
+          />
+        </Card>
+      </div>
+    )
+  }
+
   const tabItems = [
     {
       key: 'notification',
@@ -480,6 +813,11 @@ const CalendarSettingsDrawer: React.FC<CalendarSettingsDrawerProps> = ({
       key: 'data',
       label: <span><DatabaseOutlined style={{ marginRight: 4 }} />{t('calendar.settingsTabData')}</span>,
       children: renderDataTab(),
+    },
+    {
+      key: 'peer',
+      label: <span><LaptopOutlined style={{ marginRight: 4 }} />{t('calendar.settingsTabPeer')}</span>,
+      children: renderPeerTab(),
     },
     {
       key: 'outlook',

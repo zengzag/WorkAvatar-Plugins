@@ -9,12 +9,14 @@ import { getCalendarService } from './calendar-service'
 import CalendarScheduler from './calendar-scheduler'
 import { getOutlookAuthService } from './outlook-auth'
 import { getOutlookSyncService } from './outlook-sync'
+import { getPeerSyncService } from './peer-sync'
 import { createCalendarTools } from './tools'
 
 // ====== 激活 ======
 
 let scheduler: CalendarScheduler | null = null
 let outlookSync: ReturnType<typeof getOutlookSyncService> | null = null
+let peerSync: ReturnType<typeof getPeerSyncService> | null = null
 
 // Electron 43 起：对话框未传 defaultPath 时固定初始到「下载」，且系统不再记忆上次目录，这里自行记忆
 let lastDialogDir: string | undefined
@@ -34,12 +36,22 @@ export function activate(ctx: PluginContext): void {
   const calendar = getCalendarService(ctx)
   const auth = getOutlookAuthService(ctx)
   const sync = getOutlookSyncService(ctx)
+  const peer = getPeerSyncService(ctx)
   outlookSync = sync
+  peerSync = peer
+  peer.onHubRemoteApplied = () => {
+    // 主机应用了客户端改动：若主机本身不是客户端模式，触发一次 Outlook 推送
+    if (!peer.isClientActive() && outlookSync) {
+      outlookSync.runSync().catch(() => { /* ignore */ })
+    }
+  }
+  calendar.setChangeListener((evt) => peer.handleLocalChange(evt))
   scheduler = new CalendarScheduler(ctx)
   registerIpc(ctx)
   ctx.contributions.registerAgentTools(createCalendarTools())
   scheduler.start()
   sync.start()
+  peer.start()
   ctx.services.logger.info('calendar 插件激活完成')
 }
 
@@ -52,6 +64,13 @@ export function deactivate(): void {
     outlookSync.stop()
     outlookSync = null
   }
+  if (peerSync) {
+    peerSync.stop()
+    peerSync = null
+  }
+  try {
+    getCalendarService().setChangeListener(null)
+  } catch { /* ignore */ }
 }
 
 // ====== IPC ======
@@ -64,6 +83,7 @@ function registerIpc(ctx: PluginContext): void {
   const calendar = getCalendarService(ctx)
   const auth = getOutlookAuthService(ctx)
   const sync = getOutlookSyncService(ctx)
+  const peer = getPeerSyncService(ctx)
   const i18n = ctx.services.i18n
 
   // ====== 事件 ======
@@ -228,6 +248,7 @@ function registerIpc(ctx: PluginContext): void {
   // ====== Outlook 同步 ======
 
   ctx.ipc.handle('outlook-login', async () => {
+    if (peer.isClientActive()) return { error: i18n.t('calendar.peerOutlookHostOnly') }
     const result = await auth.login()
     if ('error' in result && result.error) return { error: result.error }
     // 登录成功后立即触发一次全量同步
@@ -256,5 +277,40 @@ function registerIpc(ctx: PluginContext): void {
 
   ctx.ipc.handle('outlook-clear-remote', async () => {
     return sync.clearRemoteAndResync()
+  })
+
+  // ====== 设备同步（主机 / 客户端） ======
+
+  ctx.ipc.handle('peer-status', () => {
+    return peer.getStatus()
+  })
+
+  ctx.ipc.handle('peer-set-config', (params: any) => {
+    return peer.setClientConfig(params || {})
+  })
+
+  ctx.ipc.handle('peer-pair', async (params: any) => {
+    return peer.pair(params || {})
+  })
+
+  ctx.ipc.handle('peer-sync-now', async () => {
+    if (!peer.isClientActive()) {
+      return { ...peer.getStatus(), error: i18n.t('calendar.peerNotReady') }
+    }
+    await peer.runClientSync('manual')
+    return peer.getStatus()
+  })
+
+  // 主机端协议通道：由客户端经远程访问网关 plugin-host:invoke 远程调用
+  ctx.ipc.handle('peer-hub-pull', (params: any) => {
+    return peer.handleHubPull(params || {})
+  })
+
+  ctx.ipc.handle('peer-hub-push', (params: any) => {
+    return peer.handleHubPush(params || {})
+  })
+
+  ctx.ipc.handle('peer-hub-merge', (params: any) => {
+    return peer.handleHubMerge(params || {})
   })
 }

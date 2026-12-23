@@ -160,6 +160,36 @@ export interface OutlookSyncStatus {
   last_error: string | null
 }
 
+// ====== 多设备同步 ======
+
+export interface PeerSyncSummary {
+  mode: 'merge' | 'delta'
+  pushed: number
+  pulled: number
+  conflicts: number
+  deleted: number
+  merged_added: number
+  merged_updated: number
+  merged_deleted: number
+  merged_deduped: number
+  synced_at: number
+}
+
+export interface PeerSyncStatus {
+  enabled: boolean
+  address: string
+  interval_min: number
+  paired: boolean
+  syncing: boolean
+  initialized: boolean
+  cursor: number
+  last_sync_at: number | null
+  last_error: string | null
+  last_result: PeerSyncSummary | null
+  outbox_count: number
+  is_client: boolean
+}
+
 // ====== 请求参数 / 输入 ======
 
 export interface ListEventsParams {

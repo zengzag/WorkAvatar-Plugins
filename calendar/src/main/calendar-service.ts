@@ -365,6 +365,15 @@ export interface OutlookSyncStatus {
   last_error: string | null
 }
 
+/** 本地数据变更事件（供多设备同步监听；远端写入不走该回调） */
+export interface CalendarChangeEvent {
+  type: 'event' | 'todo'
+  id: string
+  op: 'upsert' | 'delete'
+  /** 删除时间（op=delete 时） */
+  deleted_at?: number
+}
+
 // ====== 服务实现 ======
 
 class CalendarService {
@@ -372,11 +381,26 @@ class CalendarService {
   private db: PluginDatabase
   private settingsCache: CalendarSettings | null = null
   private todoStatsCache: { stats: CalendarTodoStats; computedAt: number } | null = null
+  private changeListener: ((evt: CalendarChangeEvent) => void) | null = null
 
   constructor(private ctx: PluginContext) {
     this.db = ctx.storage.openSqlite('index')
     ensureCalendarTables(this.db)
     this.refreshLegacyEventReminders()
+  }
+
+  /** 注册本地数据变更监听（多设备同步服务用）；传 null 解除 */
+  setChangeListener(listener: ((evt: CalendarChangeEvent) => void) | null): void {
+    this.changeListener = listener
+  }
+
+  private emitChange(evt: CalendarChangeEvent): void {
+    if (!this.changeListener) return
+    try {
+      this.changeListener(evt)
+    } catch (err: any) {
+      this.ctx.services.logger.warn('Calendar change listener failed:', err?.message || err)
+    }
   }
 
   /** 位置功能已移除：刷新历史提醒负载，避免旧提醒正文继续携带位置信息 */
@@ -481,6 +505,7 @@ class CalendarService {
     const event = this.getEvent(id)!
     this.regenerateEventReminders(event)
     this.ctx.services.logger.info(`Event created: ${id} "${input.title}"`)
+    this.emitChange({ type: 'event', id, op: 'upsert' })
     return event
   }
 
@@ -517,6 +542,7 @@ class CalendarService {
     )
     const updated = this.getEvent(input.id)!
     this.regenerateEventReminders(updated)
+    this.emitChange({ type: 'event', id: input.id, op: 'upsert' })
     return updated
   }
 
@@ -550,7 +576,10 @@ class CalendarService {
       `UPDATE calendar_events SET recurrence_rule=?, updated_at=? WHERE id=?`
     ).run(JSON.stringify(rule), Math.floor(Date.now() / 1000), input.id)
     const updated = this.getEvent(input.id)
-    if (updated) this.regenerateEventReminders(updated)
+    if (updated) {
+      this.regenerateEventReminders(updated)
+      this.emitChange({ type: 'event', id: input.id, op: 'upsert' })
+    }
     return updated
   }
 
@@ -573,6 +602,9 @@ class CalendarService {
   deleteEvent(id: string): boolean {
     this.db.prepare('DELETE FROM calendar_reminders WHERE target_type = ? AND target_id = ?').run('event', id)
     const result = this.db.prepare('DELETE FROM calendar_events WHERE id = ?').run(id)
+    if (result.changes > 0) {
+      this.emitChange({ type: 'event', id, op: 'delete', deleted_at: Math.floor(Date.now() / 1000) })
+    }
     return result.changes > 0
   }
 
@@ -607,7 +639,10 @@ class CalendarService {
       `UPDATE calendar_events SET recurrence_rule=?, updated_at=? WHERE id=?`
     ).run(JSON.stringify(rule), now, id)
     const updated = this.getEvent(id)
-    if (updated) this.regenerateEventReminders(updated)
+    if (updated) {
+      this.regenerateEventReminders(updated)
+      this.emitChange({ type: 'event', id, op: 'upsert' })
+    }
     return true
   }
 
@@ -771,6 +806,7 @@ class CalendarService {
     this.regenerateTodoReminders(todo)
     this.invalidateTodoStatsCache()
     this.ctx.services.logger.info(`Todo created: ${id} "${input.title}"`)
+    this.emitChange({ type: 'todo', id, op: 'upsert' })
     return todo
   }
 
@@ -864,6 +900,7 @@ class CalendarService {
     const updated = this.getTodo(input.id)!
     this.regenerateTodoReminders(updated)
     this.invalidateTodoStatsCache()
+    this.emitChange({ type: 'todo', id: input.id, op: 'upsert' })
     return updated
   }
 
@@ -932,6 +969,7 @@ class CalendarService {
     const todo = this.getTodo(id)
     if (todo) {
       this.regenerateTodoReminders(todo)
+      this.emitChange({ type: 'todo', id, op: 'upsert' })
     }
     this.invalidateTodoStatsCache()
     return todo
@@ -942,6 +980,7 @@ class CalendarService {
     const result = this.db.prepare('DELETE FROM calendar_todos WHERE id = ?').run(id)
     if (result.changes > 0) {
       this.invalidateTodoStatsCache()
+      this.emitChange({ type: 'todo', id, op: 'delete', deleted_at: Math.floor(Date.now() / 1000) })
     }
     return result.changes > 0
   }
@@ -1010,7 +1049,10 @@ class CalendarService {
     }
 
     const updated = this.getTodo(id)
-    if (updated) this.regenerateTodoReminders(updated)
+    if (updated) {
+      this.regenerateTodoReminders(updated)
+      this.emitChange({ type: 'todo', id, op: 'upsert' })
+    }
     this.invalidateTodoStatsCache()
     return true
   }
@@ -1693,6 +1735,76 @@ class CalendarService {
     }
   }
 
+  // ====== 多设备同步：远端写入（不触发 changeListener，避免回环推送） ======
+
+  /** 写入远端事件（保留传入 id / 时间戳与业务字段），并重建提醒 */
+  applyRemoteEvent(input: CalendarEvent): void {
+    const now = Math.floor(Date.now() / 1000)
+    const existing = this.getEvent(input.id)
+    const createdAt = existing?.created_at ?? input.created_at ?? now
+    const ruleJson = input.recurrence_rule ? JSON.stringify(input.recurrence_rule) : ''
+    this.db.prepare(
+      `INSERT INTO calendar_events (id, title, description, start_at, end_at, all_day, tzid, color, recurrence_rule, reminders_json, employee_id, source, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title, description = excluded.description, start_at = excluded.start_at, end_at = excluded.end_at,
+         all_day = excluded.all_day, tzid = excluded.tzid, color = excluded.color, recurrence_rule = excluded.recurrence_rule,
+         reminders_json = excluded.reminders_json, employee_id = excluded.employee_id, source = excluded.source,
+         updated_at = excluded.updated_at`
+    ).run(
+      input.id, input.title, input.description || '',
+      input.start_at, input.end_at, input.all_day ? 1 : 0, input.tzid || '',
+      input.color || 'default', ruleJson, JSON.stringify(input.reminders || []),
+      input.employee_id ?? null, input.source || 'user', createdAt, input.updated_at
+    )
+    const saved = this.getEvent(input.id)
+    if (saved) this.regenerateEventReminders(saved)
+  }
+
+  /** 写入远端待办（保留传入 id / 时间戳与业务字段），并重建提醒与统计缓存 */
+  applyRemoteTodo(input: CalendarTodo): void {
+    const now = Math.floor(Date.now() / 1000)
+    const existing = this.getTodo(input.id)
+    const createdAt = existing?.created_at ?? input.created_at ?? now
+    const ruleJson = input.recurrence_rule ? JSON.stringify(input.recurrence_rule) : ''
+    this.db.prepare(
+      `INSERT INTO calendar_todos (id, title, description, due_at, tzid, priority, status, recurrence_rule, reminders_json, started_at, completed_at, employee_id, source, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title, description = excluded.description, due_at = excluded.due_at, tzid = excluded.tzid,
+         priority = excluded.priority, status = excluded.status, recurrence_rule = excluded.recurrence_rule,
+         reminders_json = excluded.reminders_json, started_at = excluded.started_at, completed_at = excluded.completed_at,
+         employee_id = excluded.employee_id, source = excluded.source, updated_at = excluded.updated_at`
+    ).run(
+      input.id, input.title, input.description || '', input.due_at ?? null, input.tzid || '',
+      input.priority || 'none', input.status || 'pending', ruleJson, JSON.stringify(input.reminders || []),
+      input.started_at ?? null, input.completed_at ?? null, input.employee_id ?? null, input.source || 'user',
+      createdAt, input.updated_at
+    )
+    const saved = this.getTodo(input.id)
+    if (saved) this.regenerateTodoReminders(saved)
+    this.invalidateTodoStatsCache()
+  }
+
+  /** 删除远端同步过来的记录（清理提醒与待办统计缓存） */
+  applyRemoteDelete(type: 'event' | 'todo', id: string): void {
+    this.db.prepare('DELETE FROM calendar_reminders WHERE target_type = ? AND target_id = ?').run(type, id)
+    if (type === 'event') {
+      this.db.prepare('DELETE FROM calendar_events WHERE id = ?').run(id)
+    } else {
+      this.db.prepare('DELETE FROM calendar_todos WHERE id = ?').run(id)
+      this.invalidateTodoStatsCache()
+    }
+  }
+
+  /** 首次合并完成后，以主机快照整体替换本地数据（不触发本地变更回调） */
+  replaceAllData(events: CalendarEvent[], todos: CalendarTodo[]): void {
+    this.db.exec('DELETE FROM calendar_reminders; DELETE FROM calendar_events; DELETE FROM calendar_todos;')
+    for (const ev of events) this.applyRemoteEvent(ev)
+    for (const td of todos) this.applyRemoteTodo(td)
+    this.invalidateTodoStatsCache()
+  }
+
   // ====== 导入导出 ======
 
   /** 导出全部事件与待办（含重复规则、提醒等完整字段） */
@@ -1769,10 +1881,12 @@ class CalendarService {
     for (const id of insertedEventIds) {
       const ev = this.getEvent(id)
       if (ev) this.regenerateEventReminders(ev)
+      this.emitChange({ type: 'event', id, op: 'upsert' })
     }
     for (const id of insertedTodoIds) {
       const td = this.getTodo(id)
       if (td) this.regenerateTodoReminders(td)
+      this.emitChange({ type: 'todo', id, op: 'upsert' })
     }
     this.invalidateTodoStatsCache()
 
